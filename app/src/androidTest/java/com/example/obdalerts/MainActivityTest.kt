@@ -47,6 +47,7 @@ class MainActivityTest {
             onView(withText("Choose OBD adapter")).perform(scrollTo()).check(matches(isDisplayed()))
             onView(withText("Stop auto-connect")).perform(scrollTo()).check(matches(isDisplayed()))
             onView(withText("Scan modules")).perform(scrollTo()).check(matches(isDisplayed()))
+            onView(withText("Share today's logs")).perform(scrollTo()).check(matches(isDisplayed()))
             onView(withText("Warning history")).perform(scrollTo()).check(matches(isDisplayed()))
             onView(withText("VEHICLE SPEED")).perform(scrollTo()).check(matches(isDisplayed()))
             onView(withText("CONTROL MODULE VOLTAGE")).perform(scrollTo()).check(matches(isDisplayed()))

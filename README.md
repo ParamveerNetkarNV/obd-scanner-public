@@ -93,9 +93,11 @@ Honda/module-specific reference data that the ECU does not include in its reply.
 
 Sensor snapshots are saved every few seconds to a daily CSV. Warning events
 such as low control-module voltage are recorded immediately when they first
-appear, even between snapshots. Open **Warning history** in the app to review
-the last 30 days or share today's warning log. Logs stay in the app's private
-storage and are pruned after 30 days.
+appear, even between snapshots. Module scans are saved as separate reports.
+**Share today's logs** shares the available sensor CSV, warning log, and module
+scan reports from today together. Open **Warning history** to review the last
+30 days or share today's warning log. Logs stay in the app's private storage
+and are pruned after 30 days.
 
 ## Test on a physical Android phone
 

@@ -4,6 +4,9 @@ import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -11,6 +14,33 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class SensorLoggerTest {
+
+    @Test
+    fun todayFilesIncludesAllCurrentLogTypesButNotOlderScans() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val directory = File(context.cacheDir, "sensor-logger-${System.nanoTime()}")
+        val logger = SensorLogger(directory)
+        val today = SimpleDateFormat("yyyyMMdd", Locale.US).format(Date())
+
+        try {
+            logger.todayFile().writeText("sensor data")
+            logger.todayWarningsFile().writeText("warning event")
+            File(directory, "scan-$today-120000.txt").writeText("module scan")
+            File(directory, "scan-20000101-120000.txt").writeText("old module scan")
+
+            assertEquals(
+                listOf(
+                    logger.todayFile().name,
+                    logger.todayWarningsFile().name,
+                    "scan-$today-120000.txt",
+                ),
+                logger.todayFiles().map { it.name },
+            )
+        } finally {
+            directory.listFiles()?.forEach { it.delete() }
+            directory.delete()
+        }
+    }
 
     @Test
     fun warningTransitionsAreLoggedImmediatelyDespiteSnapshotThrottle() {
