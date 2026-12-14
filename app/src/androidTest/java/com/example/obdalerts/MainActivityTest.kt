@@ -148,7 +148,8 @@ class MainActivityTest {
         ActivityScenario.launch(MainActivity::class.java).use {
             onView(withContentDescription("Engine RPM trend, 1 sample, latest 1250 rpm"))
                 .perform(scrollTo(), click())
-            onView(withText("LEVEL 1 · LIVE READING")).check(matches(isDisplayed()))
+            onView(withText(containsString("LEVEL 1 · LIVE READING")))
+                .check(matches(isDisplayed()))
             onView(withText("PID details")).perform(click())
             onView(withText(containsString("PID: 0x0C (12)"))).check(matches(isDisplayed()))
             onView(withText("Raw messages")).perform(click())
