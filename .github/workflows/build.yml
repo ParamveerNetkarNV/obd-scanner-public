@@ -15,7 +15,14 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: 8.9
-      - run: gradle assembleDebug --no-daemon
+      - run: gradle assembleDebug testDebugUnitTest --no-daemon
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_2
+          script: gradle connectedDebugAndroidTest --no-daemon
       - uses: actions/upload-artifact@v4
         with:
           name: OBDAlerts-debug-apk
