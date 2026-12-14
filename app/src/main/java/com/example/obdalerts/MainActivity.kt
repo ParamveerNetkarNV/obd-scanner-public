@@ -6,6 +6,7 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.app.ProgressDialog
 import android.bluetooth.BluetoothManager
+import android.content.ClipData
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
@@ -522,7 +523,7 @@ class MainActivity : Activity() {
             leftMargin = dp(8)
         })
         val secondRow = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.HORIZONTAL }
-        secondRow.addView(actionButton("Share today's log") { shareToday() }, weightedParams())
+        secondRow.addView(actionButton("Share today's logs") { shareToday() }, weightedParams())
         secondRow.addView(actionButton("Stop auto-connect") {
             ObdService.stop(this@MainActivity)
         }, weightedParams().apply { leftMargin = dp(8) })
@@ -833,12 +834,12 @@ class MainActivity : Activity() {
         value.substringBefore(' ').toFloatOrNull()
 
     private fun shareToday() {
-        val file = SensorLogger(this).todayFile()
-        if (!file.exists()) {
-            connectionText.text = "No log for today yet"
+        val files = SensorLogger(this).todayFiles()
+        if (files.isEmpty()) {
+            connectionText.text = "No logs for today yet"
             return
         }
-        shareFile(file, "text/csv")
+        shareFiles(files)
     }
 
     private fun showWarningHistory() {
@@ -873,6 +874,21 @@ class MainActivity : Activity() {
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         startActivity(Intent.createChooser(intent, "Share"))
+    }
+
+    private fun shareFiles(files: List<java.io.File>) {
+        val uris = ArrayList(files.map {
+            FileProvider.getUriForFile(this, "$packageName.fileprovider", it)
+        })
+        val clip = ClipData.newUri(contentResolver, files.first().name, uris.first())
+        uris.drop(1).forEach { clip.addItem(ClipData.Item(it)) }
+        val intent = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+            type = "text/*"
+            putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+            clipData = clip
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        startActivity(Intent.createChooser(intent, "Share today's logs"))
     }
 
     private fun pidForMetric(name: String): Int? = when (name) {
