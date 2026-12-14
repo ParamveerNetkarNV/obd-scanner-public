@@ -62,6 +62,12 @@ The app displays standardized OBD-II data exposed by the vehicle's engine ECU.
 Vehicles differ in which PIDs they support; unmapped standard PIDs are shown as
 raw bytes, and manufacturer-specific data or live ABS/airbag module sensors
 require vehicle-specific diagnostic support.
+Tap a sensor row, metric card, gauge, or graph to step through its live value,
+Mode 01 PID and decoding formula, then the adapter's raw ECU reply and a
+timestamped session history (up to 60 replies per PID). ECU response headers
+are shown when provided by the adapter. The history is kept in memory for the
+current OBD connection and resets when a new connection starts; it is not
+written to disk.
 The live sweep shows completed PID reads and readings returned by the ECU.
 RPM and pedal graphs populate only when the ECU reports those sensors. The
 read-only module scan shows progress across its 512 diagnostic addresses; this

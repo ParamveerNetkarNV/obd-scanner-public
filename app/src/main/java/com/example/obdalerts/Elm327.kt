@@ -27,8 +27,8 @@ class Elm327(private val device: BluetoothDevice) {
         socket = s
         input = s.inputStream
         output = s.outputStream
-        // Reset, echo off, no line feeds, no spaces, headers off, automatic protocol.
-        listOf("ATZ", "ATE0", "ATL0", "ATS0", "ATH0", "ATSP0").forEach { send(it) }
+        // Keep ECU response headers and byte spacing for the sensor diagnostic trace.
+        listOf("ATZ", "ATE0", "ATL0", "ATS1", "ATH1", "ATSP0").forEach { send(it) }
     }
 
     fun close() {
@@ -67,7 +67,10 @@ class Elm327(private val device: BluetoothDevice) {
         val found = mutableListOf<Int>()
         var base = 0x00
         while (base <= 0xE0) {
-            val data = dataAfter(send("01%02X".format(base)), "41%02X".format(base)) ?: break
+            val data = ObdResponseParser.dataAfter(
+                send("01%02X".format(base)),
+                "41%02X".format(base),
+            ) ?: break
             if (data.size < 4) break
             val bits = (data[0] shl 24) or (data[1] shl 16) or (data[2] shl 8) or data[3]
             for (i in 0 until 32) {
@@ -79,17 +82,28 @@ class Elm327(private val device: BluetoothDevice) {
         return found
     }
 
+    /** Captures the raw adapter reply and decoded data bytes for a Mode 01 PID. */
+    fun readPidExchange(pid: Int): ObdExchange? {
+        val request = "01%02X".format(pid)
+        val rawResponse = send(request)
+        val data = ObdResponseParser.dataAfter(rawResponse, "41%02X".format(pid)) ?: return null
+        return ObdExchange(
+            pid = pid,
+            request = request,
+            rawResponse = rawResponse.trim(),
+            dataBytes = data.toList(),
+            capturedAtMillis = System.currentTimeMillis(),
+        )
+    }
+
     /** Raw data bytes for one Mode 01 PID, or null if the car did not answer. */
-    fun readPid(pid: Int): IntArray? =
-        dataAfter(send("01%02X".format(pid)), "41%02X".format(pid))
+    fun readPid(pid: Int): IntArray? = readPidExchange(pid)?.dataBytes?.toIntArray()
 
     /** Stored engine-ECU fault codes (mode 03), e.g. "P0133". */
     fun readDtcs(): List<String> {
         val codes = mutableListOf<String>()
-        for (raw in send("03").lines()) {
-            val line = cleanLine(raw)
-            if (!line.startsWith("43")) continue
-            line.substring(2).chunked(4)
+        for (data in ObdResponseParser.payloadsAfter(send("03"), "43")) {
+            data.joinToString("") { "%02X".format(it) }.chunked(4)
                 .filter { it.length == 4 && it != "0000" }
                 .forEach { codes += decodeDtc(it) }
         }
@@ -109,26 +123,31 @@ class Elm327(private val device: BluetoothDevice) {
         return "$letter$digit1$rest"
     }
 
-    /** Finds the line starting with [header] and returns its data bytes, or null. */
-    private fun dataAfter(reply: String, header: String): IntArray? {
-        for (raw in reply.lines()) {
+    companion object {
+        val SPP_UUID: UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
+    }
+}
+
+internal object ObdResponseParser {
+    fun dataAfter(reply: String, marker: String): IntArray? =
+        payloadsAfter(reply, marker).firstOrNull()
+
+    fun payloadsAfter(reply: String, marker: String): List<IntArray> =
+        reply.lineSequence().mapNotNull { raw ->
             val line = cleanLine(raw)
-            if (line.startsWith(header)) {
-                return line.substring(header.length)
+            val markerIndex = line.indexOf(marker)
+            if (markerIndex < 0) {
+                null
+            } else {
+                line.substring(markerIndex + marker.length)
                     .chunked(2)
                     .filter { it.length == 2 }
                     .map { it.toInt(16) }
                     .toIntArray()
             }
-        }
-        return null
-    }
+        }.toList()
 
     /** Removes multi-frame index prefixes ("0:") and non-hex noise, uppercased. */
     private fun cleanLine(raw: String): String =
         raw.replace(Regex("^\\d+:"), "").filter { it.isLetterOrDigit() }.uppercase()
-
-    companion object {
-        val SPP_UUID: UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
-    }
 }

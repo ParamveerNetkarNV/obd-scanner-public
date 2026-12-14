@@ -3,11 +3,13 @@ package com.example.obdalerts
 import androidx.test.core.app.ActivityScenario
 import androidx.test.espresso.Espresso.onView
 import androidx.test.espresso.assertion.ViewAssertions.matches
+import androidx.test.espresso.action.ViewActions.click
 import androidx.test.espresso.action.ViewActions.scrollTo
 import androidx.test.espresso.matcher.ViewMatchers.withContentDescription
 import androidx.test.espresso.matcher.ViewMatchers.isDisplayed
 import androidx.test.espresso.matcher.ViewMatchers.withText
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import org.hamcrest.Matchers.containsString
 import org.junit.After
 import org.junit.Before
 import org.junit.Test
@@ -19,6 +21,7 @@ class MainActivityTest {
 
     @Before
     fun clearVehicleState() {
+        ObdState.resetSensorSession()
         ObdState.update(
             newStatus = "Not connected",
             newRows = emptyList(),
@@ -28,6 +31,7 @@ class MainActivityTest {
 
     @After
     fun resetVehicleState() {
+        ObdState.resetSensorSession()
         ObdState.update(
             newStatus = "Not connected",
             newRows = emptyList(),
@@ -95,11 +99,106 @@ class MainActivityTest {
     fun acceleratorPedalPidIsDecodedAsPercentage() {
         val row = Monitor.rows(
             supported = listOf(0x49),
-            read = { intArrayOf(128) },
+            read = {
+                ObdExchange(
+                    pid = 0x49,
+                    request = "0149",
+                    rawResponse = "7E8 03 41 49 80",
+                    dataBytes = listOf(128),
+                    capturedAtMillis = 1L,
+                )
+            },
             dtcs = emptyList(),
         ).single()
 
         assertEquals("Accelerator pedal position D", row.name)
         assertEquals("50.2 %", row.value)
+        assertEquals(0x49, row.pid)
+        assertEquals(listOf(128), row.exchange?.dataBytes)
+    }
+
+    @Test
+    fun elmRepliesWithCanHeadersAreParsedIntoPidBytes() {
+        val data = ObdResponseParser.dataAfter("7E8 04 41 0C 1A F8\r", "410C")
+        val dtcData = ObdResponseParser.payloadsAfter("7E8 03 43 01 33\r", "43")
+
+        assertEquals(listOf(0x1A, 0xF8), data?.toList())
+        assertEquals(listOf(listOf(0x01, 0x33)), dtcData.map { it.toList() })
+    }
+
+    @Test
+    fun everyMappedSensorHasItsDecoderFormula() {
+        assertEquals(SensorCatalog.byPid.keys, SensorCatalog.decodeFormulaByPid.keys)
+    }
+
+    @Test
+    fun tappingEngineTrendOpensThreeLevelsAndRawSessionHistory() {
+        val exchange = ObdExchange(
+            pid = 0x0C,
+            request = "010C",
+            rawResponse = "7E8 04 41 0C 13 88",
+            dataBytes = listOf(0x13, 0x88),
+            capturedAtMillis = 123L,
+        )
+        ObdState.update(
+            newStatus = "Connected",
+            newRows = listOf(Row("Engine RPM", "1250.0 rpm", false, 0x0C, exchange)),
+        )
+
+        ActivityScenario.launch(MainActivity::class.java).use {
+            onView(withContentDescription("Engine RPM trend, 1 sample, latest 1250 rpm"))
+                .perform(scrollTo(), click())
+            onView(withText("LEVEL 1 · LIVE READING")).check(matches(isDisplayed()))
+            onView(withText("PID details")).perform(click())
+            onView(withText(containsString("PID: 0x0C (12)"))).check(matches(isDisplayed()))
+            onView(withText("Raw messages")).perform(click())
+            onView(withText(containsString("7E8 04 41 0C 13 88")))
+                .check(matches(isDisplayed()))
+        }
+    }
+
+    @Test
+    fun tappingVoltageGraphShowsItsPidAndFormula() {
+        val exchange = ObdExchange(
+            pid = 0x42,
+            request = "0142",
+            rawResponse = "7E8 06 41 42 32 68",
+            dataBytes = listOf(0x32, 0x68),
+            capturedAtMillis = 123L,
+        )
+        ObdState.update(
+            newStatus = "Connected",
+            newRows = listOf(Row("Control module voltage", "12.9 V", false, 0x42, exchange)),
+        )
+
+        ActivityScenario.launch(MainActivity::class.java).use {
+            onView(withContentDescription("Voltage history chart, 1 sample"))
+                .perform(scrollTo(), click())
+            onView(withText("PID details")).perform(click())
+            onView(withText(containsString("PID: 0x42 (66)"))).check(matches(isDisplayed()))
+            onView(withText(containsString("(256 * A + B) / 1000")))
+                .check(matches(isDisplayed()))
+        }
+    }
+
+    @Test
+    fun sessionHistoryKeepsOnlyTheLatestSixtyExchangesPerPid() {
+        repeat(61) { sample ->
+            val exchange = ObdExchange(
+                pid = 0x0C,
+                request = "010C",
+                rawResponse = "7E8 04 41 0C 00 00",
+                dataBytes = listOf(0, sample),
+                capturedAtMillis = sample.toLong(),
+            )
+            ObdState.update(
+                newRows = listOf(Row("Engine RPM", "$sample rpm", false, 0x0C, exchange)),
+            )
+        }
+
+        val history = ObdState.sensorHistory.getValue(0x0C)
+        assertEquals(60, history.size)
+        assertEquals(1L, history.first().capturedAtMillis)
+        assertEquals(60L, history.last().capturedAtMillis)
     }
 }

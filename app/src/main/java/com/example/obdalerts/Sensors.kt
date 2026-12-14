@@ -12,7 +12,24 @@ class Sensor(
 )
 
 /** One line shown in the app. */
-data class Row(val name: String, val value: String, val warning: Boolean)
+data class ObdExchange(
+    val pid: Int,
+    val request: String,
+    val rawResponse: String,
+    val dataBytes: List<Int>,
+    val capturedAtMillis: Long,
+) {
+    val responsePayload: List<Int>
+        get() = listOf(0x41, pid) + dataBytes
+}
+
+data class Row(
+    val name: String,
+    val value: String,
+    val warning: Boolean,
+    val pid: Int? = null,
+    val exchange: ObdExchange? = null,
+)
 
 object SensorCatalog {
     private fun a(d: IntArray): Double = d.getOrElse(0) { 0 }.toDouble()
@@ -75,6 +92,67 @@ object SensorCatalog {
         0x62 to Sensor("Actual engine torque", "%", { a(it) - 125 }),
         0x63 to Sensor("Engine reference torque", "Nm", { ab(it) }),
     )
+
+    val decodeFormulaByPid: Map<Int, String> = mapOf(
+        0x04 to "A * 100 / 255",
+        0x05 to "A - 40",
+        0x06 to "(A - 128) * 100 / 128",
+        0x07 to "(A - 128) * 100 / 128",
+        0x08 to "(A - 128) * 100 / 128",
+        0x09 to "(A - 128) * 100 / 128",
+        0x0A to "A * 3",
+        0x0B to "A",
+        0x0C to "(256 * A + B) / 4",
+        0x0D to "A",
+        0x0E to "A / 2 - 64",
+        0x0F to "A - 40",
+        0x10 to "(256 * A + B) / 100",
+        0x11 to "A * 100 / 255",
+        0x1F to "256 * A + B",
+        0x21 to "256 * A + B",
+        0x22 to "(256 * A + B) * 0.079",
+        0x23 to "(256 * A + B) * 10",
+        0x2C to "A * 100 / 255",
+        0x2D to "(A - 128) * 100 / 128",
+        0x2E to "A * 100 / 255",
+        0x2F to "A * 100 / 255",
+        0x30 to "A",
+        0x31 to "256 * A + B",
+        0x32 to "(256 * A + B) / 4",
+        0x33 to "A",
+        0x3C to "(256 * A + B) / 10 - 40",
+        0x3D to "(256 * A + B) / 10 - 40",
+        0x3E to "(256 * A + B) / 10 - 40",
+        0x3F to "(256 * A + B) / 10 - 40",
+        0x42 to "(256 * A + B) / 1000",
+        0x43 to "(256 * A + B) * 100 / 255",
+        0x44 to "(256 * A + B) / 32768",
+        0x45 to "A * 100 / 255",
+        0x46 to "A - 40",
+        0x47 to "A * 100 / 255",
+        0x48 to "A * 100 / 255",
+        0x49 to "A * 100 / 255",
+        0x4A to "A * 100 / 255",
+        0x4B to "A * 100 / 255",
+        0x4C to "A * 100 / 255",
+        0x4D to "256 * A + B",
+        0x4E to "256 * A + B",
+        0x50 to "(256 * A + B) * 10",
+        0x52 to "A * 100 / 255",
+        0x5B to "A * 100 / 255",
+        0x5C to "A - 40",
+        0x5D to "(256 * A + B) / 128 - 210",
+        0x5E to "(256 * A + B) / 20",
+        0x61 to "A - 125",
+        0x62 to "A - 125",
+        0x63 to "256 * A + B",
+    )
+
+    fun decodeFormula(pid: Int): String =
+        decodeFormulaByPid[pid] ?: "Not decoded by this app; raw response bytes are shown."
+
+    fun pidForName(name: String): Int? =
+        byPid.entries.firstOrNull { it.value.name == name }?.key
 }
 
 /** Builds the list of rows for one poll cycle. */
@@ -83,7 +161,7 @@ object Monitor {
 
     fun rows(
         supported: List<Int>,
-        read: (Int) -> IntArray?,
+        read: (Int) -> ObdExchange?,
         dtcs: List<String>,
         progress: (completed: Int, total: Int) -> Unit = { _, _ -> },
     ): List<Row> {
@@ -91,16 +169,23 @@ object Monitor {
         dtcs.forEach { out += Row("Stored fault code", it, true) }
         progress(0, supported.size)
         supported.forEachIndexed { index, pid ->
-            val data = read(pid)
-            if (data != null) {
+            val exchange = read(pid)
+            if (exchange != null) {
+                val data = exchange.dataBytes.toIntArray()
                 val sensor = SensorCatalog.byPid[pid]
                 if (sensor == null) {
                     // Supported by the car but not in our list: show the raw bytes.
                     val hex = data.joinToString(" ") { "%02X".format(it) }
-                    out += Row("Unmapped standard PID %02X".format(pid), hex, false)
+                    out += Row("Unmapped standard PID %02X".format(pid), hex, false, pid, exchange)
                 } else {
                     val v = sensor.decode(data)
-                    out += Row(sensor.name, "%.1f %s".format(v, sensor.unit), sensor.warn(v))
+                    out += Row(
+                        sensor.name,
+                        "%.1f %s".format(v, sensor.unit),
+                        sensor.warn(v),
+                        pid,
+                        exchange,
+                    )
                 }
             }
             progress(index + 1, supported.size)

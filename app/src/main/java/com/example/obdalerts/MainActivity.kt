@@ -57,6 +57,7 @@ class MainActivity : Activity() {
     private var scanProgressDialog: ProgressDialog? = null
     private var mode = Monitor.Mode.ALL
     private var renderedRows: List<Row>? = null
+    private var renderedRowsVersion = -1L
     private var renderedMode: Monitor.Mode? = null
     private val listener: () -> Unit = { ui.post { render() } }
 
@@ -111,10 +112,14 @@ class MainActivity : Activity() {
             letterSpacing = 0.12f
             setPadding(0, dp(3), 0, 0)
         })
+        addView(label("Tap a graph, gauge or reading for OBD details", 10f, MUTED).apply {
+            setPadding(0, dp(5), 0, 0)
+        })
     }
 
     private fun buildVoltageCard(): View = card().apply {
         orientation = LinearLayout.VERTICAL
+        setOnClickListener { showSensorDetails(0x42) }
         val heading = LinearLayout(this@MainActivity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -131,6 +136,7 @@ class MainActivity : Activity() {
             setPadding(0, dp(4), 0, 0)
         })
         voltageChart = VoltageChart(this@MainActivity).apply {
+            setOnClickListener { showSensorDetails(0x42) }
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 dp(145),
@@ -390,8 +396,10 @@ class MainActivity : Activity() {
     private fun buildSpeedCard(): View {
         val panel = card().apply {
             orientation = LinearLayout.VERTICAL
+            setOnClickListener { showSensorDetails(0x0D) }
             addView(label("VEHICLE SPEED", 12f, MUTED, true))
             speedGauge = SpeedGauge(this@MainActivity).apply {
+                setOnClickListener { showSensorDetails(0x0D) }
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     dp(190),
@@ -439,8 +447,26 @@ class MainActivity : Activity() {
         orientation = LinearLayout.HORIZONTAL
         rpmTrend = TrendChart(this@MainActivity, "Engine RPM", 8000f, "rpm", ACCENT)
         pedalTrend = TrendChart(this@MainActivity, "Accelerator pedal", 100f, "%", GREEN)
-        addView(trendCard("ENGINE RPM TREND", rpmTrend), weightedParams())
-        addView(trendCard("PEDAL POSITION TREND", pedalTrend), weightedParams().apply {
+        rpmTrend.setOnClickListener { showSensorDetails(0x0C) }
+        pedalTrend.setOnClickListener {
+            showSensorDetails(
+                ObdState.rows.firstOrNull { it.name.startsWith("Accelerator pedal position") }?.pid
+                    ?: 0x49,
+            )
+        }
+        val rpmCard = trendCard("ENGINE RPM TREND", rpmTrend).apply {
+            setOnClickListener { showSensorDetails(0x0C) }
+        }
+        val pedalCard = trendCard("PEDAL POSITION TREND", pedalTrend).apply {
+            setOnClickListener {
+                showSensorDetails(
+                    ObdState.rows.firstOrNull { it.name.startsWith("Accelerator pedal position") }?.pid
+                        ?: 0x49,
+                )
+            }
+        }
+        addView(rpmCard, weightedParams())
+        addView(pedalCard, weightedParams().apply {
             leftMargin = dp(10)
         })
     }
@@ -496,7 +522,7 @@ class MainActivity : Activity() {
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 1f,
             ))
-            addView(label("Standard OBD-II readings supported by your ECU", 10f, MUTED))
+            addView(label("Tap a reading for its PID and ECU messages", 10f, MUTED))
         }
         addView(heading)
         val filters = LinearLayout(this@MainActivity).apply {
@@ -538,7 +564,8 @@ class MainActivity : Activity() {
 
     private fun render() {
         val all = ObdState.rows
-        val newSensorSample = all.isNotEmpty() && renderedRows != all
+        val rowsVersion = ObdState.rowsVersion
+        val newSensorSample = all.isNotEmpty() && renderedRowsVersion != rowsVersion
         val connected = all.isNotEmpty() ||
             ObdState.status.startsWith("Connected", ignoreCase = true) ||
             ObdState.status.contains("readings", ignoreCase = true)
@@ -621,12 +648,25 @@ class MainActivity : Activity() {
             button.background = rounded(if (selected == mode) ACCENT else SURFACE, 18)
             button.setTextColor(if (selected == mode) Color.WHITE else MUTED)
         }
-        if (renderedRows != all || renderedMode != mode) {
-            renderRows(Monitor.filter(all, mode))
+        if (renderedRowsVersion != rowsVersion || renderedMode != mode) {
+            if (renderedMode != mode || !sameDisplayedRows(renderedRows, all)) {
+                renderRows(Monitor.filter(all, mode))
+            }
             renderedRows = all.toList()
+            renderedRowsVersion = rowsVersion
             renderedMode = mode
         }
     }
+
+    private fun sameDisplayedRows(previous: List<Row>?, current: List<Row>): Boolean =
+        previous != null &&
+            previous.size == current.size &&
+            previous.zip(current).all { (old, new) ->
+                old.name == new.name &&
+                    old.value == new.value &&
+                    old.warning == new.warning &&
+                    old.pid == new.pid
+            }
 
     private fun addSample(history: ArrayDeque<Float>, value: Float) {
         history.addLast(value)
@@ -669,6 +709,7 @@ class MainActivity : Activity() {
                 val rowCard = card().apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
+                    setOnClickListener { showRowDetails(row) }
                     val accent = View(this@MainActivity).apply {
                         background = rounded(if (row.warning) AMBER else ACCENT, 3)
                     }
@@ -758,6 +799,168 @@ class MainActivity : Activity() {
         }
         startActivity(Intent.createChooser(intent, "Share"))
     }
+
+    private fun pidForMetric(name: String): Int? = when (name) {
+        "Accelerator pedal" ->
+            ObdState.rows.firstOrNull { it.name.startsWith("Accelerator pedal position") }?.pid ?: 0x49
+        else -> SensorCatalog.pidForName(name)
+    }
+
+    private fun formatPidRequest(request: String?, pid: Int): String =
+        request?.chunked(2)?.joinToString(" ") ?: "01 %02X".format(pid)
+
+    private fun showRowDetails(row: Row?) {
+        if (row?.pid != null) {
+            showSensorDetails(row.pid)
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle(row?.name ?: "Reading details")
+            .setMessage(
+                if (row?.name == "Stored fault code") {
+                    "${row?.value}\nRead from the engine ECU using standard OBD-II Mode 03."
+                } else {
+                    row?.value ?: "No reading is available."
+                }
+            )
+            .setPositiveButton("Close", null)
+            .show()
+    }
+
+    private fun showSensorDetails(pid: Int) {
+        val sensor = SensorCatalog.byPid[pid]
+        val row = ObdState.rows.firstOrNull { it.pid == pid }
+        val history = ObdState.sensorHistory[pid].orEmpty()
+        val latest = history.lastOrNull() ?: row?.exchange
+        val title = sensor?.name ?: "OBD PID %02X".format(pid)
+        val text = TextView(this).apply {
+            textSize = 14f
+            setTextColor(TEXT)
+            setPadding(dp(18), dp(12), dp(18), dp(12))
+            setTextIsSelectable(true)
+        }
+        val scroll = ScrollView(this).apply {
+            addView(text)
+        }
+        var level = 1
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(title)
+            .setView(scroll)
+            .setNegativeButton("Close", null)
+            .setNeutralButton("Back", null)
+            .setPositiveButton("PID details", null)
+            .create()
+
+        fun renderLevel() {
+            val decoded = latest?.let { exchange ->
+                sensor?.let {
+                    val value = it.decode(exchange.dataBytes.toIntArray())
+                    "%.1f %s".format(java.util.Locale.US, value, it.unit)
+                }
+            }
+            val currentValue = row?.value ?: decoded ?: "No ECU response captured yet"
+            val isWarning = row?.warning ?: latest?.let { exchange ->
+                sensor?.let { it.warn(it.decode(exchange.dataBytes.toIntArray())) }
+            } ?: false
+            val warningStatus = when {
+                row == null && latest != null -> "No response in the latest cycle; showing session data"
+                latest == null -> "No response captured yet"
+                isWarning -> "Warning active"
+                else -> "No configured warning"
+            }
+            val valueLabel = if (row == null && latest != null) "Last recorded value" else "Current value"
+            text.typeface = if (level == 3) Typeface.MONOSPACE else Typeface.DEFAULT
+            text.text = when (level) {
+                1 -> buildString {
+                    appendLine("LEVEL 1 · LIVE READING")
+                    appendLine()
+                    appendLine("$valueLabel: $currentValue")
+                    appendLine("Status: $warningStatus")
+                    appendLine()
+                    appendLine(sensor?.name ?: "Raw standard OBD-II PID data")
+                    appendLine("Standard live powertrain data from the vehicle ECU.")
+                    appendLine("Availability and normal values vary by vehicle.")
+                    if (latest != null) {
+                        appendLine()
+                        append("Latest sample: ${formatExchangeTime(latest.capturedAtMillis)}")
+                    }
+                }
+                2 -> buildString {
+                    appendLine("LEVEL 2 · OBD-II PID DETAILS")
+                    appendLine()
+                    appendLine("Mode: 01 (current powertrain data)")
+                    appendLine("PID: 0x%02X (%d)".format(java.util.Locale.US, pid, pid))
+                    appendLine("Request: ${formatPidRequest(latest?.request, pid)}")
+                    appendLine("Positive Mode 01 response: 41 %02X".format(pid))
+                    appendLine("Unit: ${sensor?.unit ?: "raw bytes"}")
+                    appendLine("Decoder: ${SensorCatalog.decodeFormula(pid)}")
+                    appendLine("A, B... are the response data bytes in order.")
+                    if (latest != null) {
+                        val payload = latest.responsePayload.joinToString(" ") {
+                            "%02X".format(java.util.Locale.US, it)
+                        }
+                        appendLine("Response payload: $payload")
+                        appendLine("Data bytes A, B...: ${latest.dataBytes.joinToString(" ") {
+                            "%02X".format(java.util.Locale.US, it)
+                        }}")
+                        appendLine("Decoded value: $currentValue")
+                    } else {
+                        append("No response has been captured for this PID in the current session.")
+                    }
+                }
+                else -> buildString {
+                    appendLine("LEVEL 3 · RAW EXCHANGE AND SESSION HISTORY")
+                    appendLine()
+                    appendLine("OBD request: ${formatPidRequest(latest?.request, pid)}")
+                    appendLine("The adapter reply includes ECU CAN headers when provided by the adapter.")
+                    appendLine("The transmitted CAN header is managed by the ELM adapter; the OBD request above is the command sent.")
+                    appendLine()
+                    if (history.isEmpty() && latest == null) {
+                        append("Waiting for the ECU to return this PID.")
+                    } else {
+                        appendLine("Timestamped exchanges (newest first, up to 60 for this session):")
+                        (if (history.isEmpty()) listOfNotNull(latest) else history)
+                            .asReversed()
+                            .forEach { exchange ->
+                                appendLine()
+                                appendLine(formatExchangeTime(exchange.capturedAtMillis))
+                                appendLine("OBD payload: ${exchange.responsePayload.joinToString(" ") {
+                                    "%02X".format(java.util.Locale.US, it)
+                                }}")
+                                appendLine("Raw adapter reply:")
+                                appendLine(exchange.rawResponse.ifBlank { "(empty response)" })
+                            }
+                    }
+                }
+            }
+            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).apply {
+                isEnabled = level > 1
+                text = if (level == 3) "PID details" else "Back"
+                setOnClickListener {
+                    if (level > 1) {
+                        level--
+                        renderLevel()
+                    }
+                }
+            }
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).apply {
+                visibility = if (level < 3) View.VISIBLE else View.GONE
+                text = if (level == 1) "PID details" else "Raw messages"
+                setOnClickListener {
+                    if (level < 3) {
+                        level++
+                        renderLevel()
+                    }
+                }
+            }
+        }
+        dialog.setOnShowListener { renderLevel() }
+        dialog.show()
+    }
+
+    private fun formatExchangeTime(timeMillis: Long): String =
+        java.text.SimpleDateFormat("HH:mm:ss.SSS", java.util.Locale.US)
+            .format(java.util.Date(timeMillis))
 
     private fun confirmScan() {
         val address = Prefs.adapter(this)
@@ -935,11 +1138,16 @@ class MainActivity : Activity() {
         private val valueText: TextView
         private val track: View
         private var fraction = 0f
+        private var latestRow: Row? = null
 
         init {
             orientation = VERTICAL
             setPadding(dp(13), dp(12), dp(13), dp(12))
             background = rounded(SURFACE, 14)
+            setOnClickListener {
+                val pid = latestRow?.pid ?: pidForMetric(name)
+                if (pid != null) showSensorDetails(pid) else showRowDetails(latestRow)
+            }
             addView(label(name.uppercase(), 10f, MUTED, true))
             valueText = label("--", 21f, Color.WHITE, true).apply {
                 setPadding(0, dp(8), 0, dp(1))
@@ -957,6 +1165,7 @@ class MainActivity : Activity() {
         }
 
         fun update(row: Row?) {
+            latestRow = row
             valueText.text = row?.value?.removeSuffix(" $unit") ?: "--"
             fraction = ((row?.numericValue() ?: 0f) / max).coerceIn(0f, 1f)
             valueText.setTextColor(if (row?.warning == true) AMBER else Color.WHITE)

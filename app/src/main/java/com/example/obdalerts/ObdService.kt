@@ -124,6 +124,7 @@ class ObdService : Service() {
                 val e = Elm327(adapter.getRemoteDevice(address))
                 e.connect()
                 elm = e
+                ObdState.resetSensorSession()
                 val supported = e.readSupportedPids()
                 ObdState.update(newStatus = "Connected. ${supported.size} sensors found.")
 
@@ -133,7 +134,11 @@ class ObdService : Service() {
                     if (tick % 10 == 0) dtcs = e.readDtcs()
                     tick++
                     val progressStep = (supported.size / 20).coerceAtLeast(1)
-                    val rows = Monitor.rows(supported, { pid -> e.readPid(pid) }, dtcs) { completed, total ->
+                    val rows = Monitor.rows(
+                        supported,
+                        { pid -> e.readPidExchange(pid) },
+                        dtcs,
+                    ) { completed, total ->
                         if (completed % progressStep == 0 || completed == total) {
                             ObdState.update(newSensorProgress = SensorProgress(completed, total))
                         }
