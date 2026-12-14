@@ -52,6 +52,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        actionBar?.hide()
         window.statusBarColor = Color.rgb(11, 18, 32)
         window.navigationBarColor = Color.rgb(11, 18, 32)
         window.decorView.systemUiVisibility = 0
