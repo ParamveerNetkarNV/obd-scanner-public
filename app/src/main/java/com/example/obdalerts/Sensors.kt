@@ -1,0 +1,77 @@
+package com.example.obdalerts
+
+/**
+ * A standard OBD-II Mode 01 sensor: how to decode its bytes and when to warn.
+ * Thresholds are starting points; adjust them for your car.
+ */
+class Sensor(
+    val name: String,
+    val unit: String,
+    val decode: (IntArray) -> Double,
+    val warn: (Double) -> Boolean = { false },
+)
+
+/** One line shown in the app. */
+data class Row(val name: String, val value: String, val warning: Boolean)
+
+object SensorCatalog {
+    private fun a(d: IntArray): Double = d.getOrElse(0) { 0 }.toDouble()
+    private fun ab(d: IntArray): Double =
+        (d.getOrElse(0) { 0 } * 256 + d.getOrElse(1) { 0 }).toDouble()
+    private fun pct(d: IntArray): Double = a(d) * 100 / 255
+    private fun trim(d: IntArray): Double = (a(d) - 128) * 100 / 128
+
+    val byPid: Map<Int, Sensor> = mapOf(
+        0x04 to Sensor("Engine load", "%", { pct(it) }),
+        0x05 to Sensor("Coolant temperature", "°C", { a(it) - 40 }, { it > 105 }),
+        0x06 to Sensor("Short-term fuel trim", "%", { trim(it) }, { Math.abs(it) > 25 }),
+        0x07 to Sensor("Long-term fuel trim", "%", { trim(it) }, { Math.abs(it) > 20 }),
+        0x0A to Sensor("Fuel pressure", "kPa", { a(it) * 3 }),
+        0x0B to Sensor("Intake manifold pressure", "kPa", { a(it) }),
+        0x0C to Sensor("Engine RPM", "rpm", { ab(it) / 4 }),
+        0x0D to Sensor("Vehicle speed", "km/h", { a(it) }),
+        0x0E to Sensor("Timing advance", "°", { a(it) / 2 - 64 }),
+        0x0F to Sensor("Intake air temperature", "°C", { a(it) - 40 }, { it > 60 }),
+        0x10 to Sensor("Mass air flow", "g/s", { ab(it) / 100 }),
+        0x11 to Sensor("Throttle position", "%", { pct(it) }),
+        0x1F to Sensor("Engine run time", "s", { ab(it) }),
+        0x21 to Sensor("Distance with MIL on", "km", { ab(it) }),
+        0x2F to Sensor("Fuel level", "%", { pct(it) }, { it < 10 }),
+        0x31 to Sensor("Distance since codes cleared", "km", { ab(it) }),
+        0x33 to Sensor("Barometric pressure", "kPa", { a(it) }),
+        0x42 to Sensor("Control module voltage", "V", { ab(it) / 1000 }, { it < 12.0 }),
+        0x43 to Sensor("Absolute load", "%", { ab(it) * 100 / 255 }),
+        0x46 to Sensor("Ambient air temperature", "°C", { a(it) - 40 }),
+        0x5C to Sensor("Oil temperature", "°C", { a(it) - 40 }, { it > 120 }),
+        0x5E to Sensor("Fuel rate", "L/h", { ab(it) / 20 }),
+    )
+}
+
+/** Builds the list of rows for one poll cycle. */
+object Monitor {
+    enum class Mode { ALL, WARNINGS, OTHERS }
+
+    fun rows(supported: List<Int>, read: (Int) -> IntArray?, dtcs: List<String>): List<Row> {
+        val out = mutableListOf<Row>()
+        dtcs.forEach { out += Row("Stored fault code", it, true) }
+        for (pid in supported) {
+            val data = read(pid) ?: continue
+            val sensor = SensorCatalog.byPid[pid]
+            if (sensor == null) {
+                // Supported by the car but not in our list: show the raw bytes.
+                val hex = data.joinToString(" ") { "%02X".format(it) }
+                out += Row("PID %02X (raw)".format(pid), hex, false)
+            } else {
+                val v = sensor.decode(data)
+                out += Row(sensor.name, "%.1f %s".format(v, sensor.unit), sensor.warn(v))
+            }
+        }
+        return out
+    }
+
+    fun filter(rows: List<Row>, mode: Mode): List<Row> = when (mode) {
+        Mode.ALL -> rows
+        Mode.WARNINGS -> rows.filter { it.warning }
+        Mode.OTHERS -> rows.filter { !it.warning }
+    }
+}

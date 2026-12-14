@@ -1,0 +1,134 @@
+package com.example.obdalerts
+
+import android.annotation.SuppressLint
+import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothSocket
+import java.io.InputStream
+import java.io.OutputStream
+import java.util.UUID
+
+/**
+ * Read-only ELM327 client over Bluetooth Classic (SPP).
+ *
+ * Uses only standard OBD-II read modes:
+ *   01 = live sensor data, 03 = stored fault codes.
+ * Clearing codes (mode 04) and any write commands are deliberately not implemented.
+ */
+class Elm327(private val device: BluetoothDevice) {
+
+    private var socket: BluetoothSocket? = null
+    private var input: InputStream? = null
+    private var output: OutputStream? = null
+
+    @SuppressLint("MissingPermission")
+    fun connect() {
+        val s = device.createRfcommSocketToServiceRecord(SPP_UUID)
+        s.connect()
+        socket = s
+        input = s.inputStream
+        output = s.outputStream
+        // Reset, echo off, no line feeds, no spaces, headers off, automatic protocol.
+        listOf("ATZ", "ATE0", "ATL0", "ATS0", "ATH0", "ATSP0").forEach { send(it) }
+    }
+
+    fun close() {
+        try {
+            socket?.close()
+        } catch (_: Exception) {
+        }
+        socket = null
+        input = null
+        output = null
+    }
+
+    /** Sends one command and returns the reply, without the '>' prompt. */
+    @Synchronized
+    fun send(cmd: String): String {
+        val out = output ?: error("Not connected")
+        val inp = input ?: error("Not connected")
+        out.write((cmd + "\r").toByteArray())
+        out.flush()
+        val sb = StringBuilder()
+        while (true) {
+            val b = inp.read()
+            if (b == -1) error("Connection closed")
+            val c = (b and 0xFF).toChar()
+            if (c == '>') break
+            sb.append(c)
+        }
+        return sb.toString()
+    }
+
+    /**
+     * Asks the car which Mode 01 PIDs it supports. Each block of 32 PIDs has a
+     * bitmap; the last bit says whether the next block (0x20 further on) exists.
+     */
+    fun readSupportedPids(): List<Int> {
+        val found = mutableListOf<Int>()
+        var base = 0x00
+        while (base <= 0xE0) {
+            val data = dataAfter(send("01%02X".format(base)), "41%02X".format(base)) ?: break
+            if (data.size < 4) break
+            val bits = (data[0] shl 24) or (data[1] shl 16) or (data[2] shl 8) or data[3]
+            for (i in 0 until 32) {
+                if (((bits ushr (31 - i)) and 1) == 1) found += base + i + 1
+            }
+            if ((bits and 1) == 0) break
+            base += 0x20
+        }
+        return found
+    }
+
+    /** Raw data bytes for one Mode 01 PID, or null if the car did not answer. */
+    fun readPid(pid: Int): IntArray? =
+        dataAfter(send("01%02X".format(pid)), "41%02X".format(pid))
+
+    /** Stored engine-ECU fault codes (mode 03), e.g. "P0133". */
+    fun readDtcs(): List<String> {
+        val codes = mutableListOf<String>()
+        for (raw in send("03").lines()) {
+            val line = cleanLine(raw)
+            if (!line.startsWith("43")) continue
+            line.substring(2).chunked(4)
+                .filter { it.length == 4 && it != "0000" }
+                .forEach { codes += decodeDtc(it) }
+        }
+        return codes.distinct()
+    }
+
+    private fun decodeDtc(hex4: String): String {
+        val v = hex4.toInt(16)
+        val letter = when (v shr 14) {
+            0 -> 'P'
+            1 -> 'C'
+            2 -> 'B'
+            else -> 'U'
+        }
+        val digit1 = (v shr 12) and 0x3
+        val rest = String.format("%03X", v and 0x0FFF)
+        return "$letter$digit1$rest"
+    }
+
+    /** Finds the line starting with [header] and returns its data bytes, or null. */
+    private fun dataAfter(reply: String, header: String): IntArray? {
+        for (raw in reply.lines()) {
+            val line = cleanLine(raw)
+            if (line.startsWith(header)) {
+                return line.substring(header.length)
+                    .chunked(2)
+                    .filter { it.length == 2 }
+                    .map { it.toInt(16) }
+                    .toIntArray()
+            }
+        }
+        return null
+    }
+
+    /** Removes multi-frame index prefixes ("0:") and non-hex noise, uppercased. */
+    private fun cleanLine(raw: String): String =
+        raw.replace(Regex("^\\d+:"), "").filter { it.isLetterOrDigit() }.uppercase()
+
+    companion object {
+        val SPP_UUID: UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
+    }
+}
