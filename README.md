@@ -1,9 +1,11 @@
 # OBD Alerts
 
 Android app for monitoring OBD-II sensor data and showing vehicle alerts.
-The live dashboard includes a speed dial, engine and sensor cards, rolling
-voltage, RPM and accelerator-pedal graphs, visible sensor-polling progress, and
-a complete list of ECU readings and warnings.
+The live dashboard includes a speed dial, live RPM and pedal-position gauges,
+a prominent coolant-temperature reading, rolling voltage and trend charts,
+visible sensor-polling progress, and an active-alert panel with plain-language
+messages. Sensor details have two levels: a readable explanation first, then
+recent samples and optional raw ECU data.
 
 ## Requirements
 
@@ -58,20 +60,34 @@ launcher. Android Auto's "unknown sources" option does not apply to apps built
 with the Car App Library; distribution to real vehicles requires a trusted
 source and Google Play approval for the declared car-app category.
 
-The app displays standardized OBD-II data exposed by the vehicle's engine ECU.
-Vehicles differ in which PIDs they support; unmapped standard PIDs are shown as
-raw bytes, and manufacturer-specific data or live ABS/airbag module sensors
-require vehicle-specific diagnostic support.
-Tap a sensor row, metric card, gauge, or graph to step through its live value,
-Mode 01 PID and decoding formula, then the adapter's raw ECU reply and a
-timestamped session history (up to 60 replies per PID). ECU response headers
-are shown when provided by the adapter. The history is kept in memory for the
-current OBD connection and resets when a new connection starts; it is not
-written to disk.
+The app reads standardized OBD-II powertrain data exposed by the vehicle's
+engine ECU. It also explicitly polls RPM, coolant temperature, and pedal
+position even when the ECU's supported-PID bitmap omits them; a value is shown
+only when the ECU replies. Pedal position is not the same signal as throttle
+plate position.
+
+Unmapped standard PIDs remain visible as raw bytes. Steering angle, door
+open/closed states, and reverse/parking-sensor distances are not standard
+engine OBD-II signals; they require a Honda-capable adapter/protocol and data
+that this app can read. The app does not infer or simulate these states. This
+is especially relevant for a Honda City ZX 5th Gen: a generic ELM327-compatible
+adapter may expose engine data without exposing the vehicle's body, steering,
+or parking-assist modules. Adapter branding alone does not establish support
+for those signals.
+
+Tap a sensor row, metric card, gauge, or graph to see a plain-language
+explanation, then open more details for recent samples and optional raw ECU
+reply data. ECU response headers are shown when provided by the adapter.
+Sensor history is kept in memory for the current OBD connection (up to 60
+replies per PID) and resets on reconnection; it is not written to disk.
 The live sweep shows completed PID reads and readings returned by the ECU.
-RPM and pedal graphs populate only when the ECU reports those sensors. The
-read-only module scan shows progress across its 512 diagnostic addresses; this
-is address progress, not an estimate of remaining time.
+The read-only module scan shows progress across its 512 diagnostic addresses;
+this is address progress, not an estimate of remaining time.
+The exported scan report explains each responding address, decodes readable
+module part numbers and VINs, and describes stored-fault status flags in plain
+language. Original ECU replies are retained next to their explanations so
+technical details are not lost. Exact fault-code descriptions can depend on
+Honda/module-specific reference data that the ECU does not include in its reply.
 
 ## Logs and warning history
 
