@@ -19,12 +19,20 @@ class MainActivityTest {
 
     @Before
     fun clearVehicleState() {
-        ObdState.update(newStatus = "Not connected", newRows = emptyList())
+        ObdState.update(
+            newStatus = "Not connected",
+            newRows = emptyList(),
+            newSensorProgress = SensorProgress(0, 0),
+        )
     }
 
     @After
     fun resetVehicleState() {
-        ObdState.update(newStatus = "Not connected", newRows = emptyList())
+        ObdState.update(
+            newStatus = "Not connected",
+            newRows = emptyList(),
+            newSensorProgress = SensorProgress(0, 0),
+        )
     }
 
     @Test
@@ -37,6 +45,12 @@ class MainActivityTest {
             onView(withText("VEHICLE SPEED")).perform(scrollTo()).check(matches(isDisplayed()))
             onView(withText("CONTROL MODULE VOLTAGE")).perform(scrollTo()).check(matches(isDisplayed()))
             onView(withText("No live data yet")).perform(scrollTo()).check(matches(isDisplayed()))
+            onView(withContentDescription("Engine RPM trend unavailable: no readings yet"))
+                .perform(scrollTo())
+                .check(matches(isDisplayed()))
+            onView(withContentDescription("Accelerator pedal trend unavailable: no readings yet"))
+                .perform(scrollTo())
+                .check(matches(isDisplayed()))
         }
     }
 
@@ -50,9 +64,13 @@ class MainActivityTest {
                 Row("Control module voltage", "13.8 V", false),
                 Row("Accelerator pedal position D", "50.2 %", false),
             ),
+            newSensorProgress = SensorProgress(2, 4),
         )
 
         ActivityScenario.launch(MainActivity::class.java).use {
+            onView(withText("Reading PIDs 2/4 (50%) · 4 readings in last cycle"))
+                .perform(scrollTo())
+                .check(matches(isDisplayed()))
             onView(withText("ENGINE RUNNING")).perform(scrollTo()).check(matches(isDisplayed()))
             onView(withContentDescription("Control module voltage 13.8 V"))
                 .perform(scrollTo())
@@ -62,6 +80,12 @@ class MainActivityTest {
                 .perform(scrollTo())
                 .check(matches(isDisplayed()))
             onView(withContentDescription("Voltage history chart, 1 sample"))
+                .perform(scrollTo())
+                .check(matches(isDisplayed()))
+            onView(withContentDescription("Engine RPM trend, 1 sample, latest 1250 rpm"))
+                .perform(scrollTo())
+                .check(matches(isDisplayed()))
+            onView(withContentDescription("Accelerator pedal trend, 1 sample, latest 50 %"))
                 .perform(scrollTo())
                 .check(matches(isDisplayed()))
         }

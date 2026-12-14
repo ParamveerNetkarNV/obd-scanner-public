@@ -31,7 +31,11 @@ class ObdService : Service() {
         if (intent?.action == ACTION_STOP) {
             Prefs.save(this, Prefs.adapter(this), false)
             stopWorker()
-            ObdState.update(newStatus = "Stopped")
+            ObdState.update(
+                newStatus = "Stopped",
+                newRows = emptyList(),
+                newSensorProgress = SensorProgress(0, 0),
+            )
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
             return START_NOT_STICKY
@@ -93,16 +97,27 @@ class ObdService : Service() {
             }
             val address = Prefs.adapter(this)
             if (address == null || !hasBluetoothPermission()) {
-                ObdState.update(newStatus = "Choose an adapter in the app first")
+                ObdState.update(
+                    newStatus = "Choose an adapter in the app first",
+                    newRows = emptyList(),
+                    newSensorProgress = SensorProgress(0, 0),
+                )
                 sleep(10_000)
                 continue
             }
             var elm: Elm327? = null
             try {
-                ObdState.update(newStatus = "Waiting for car...", newRows = emptyList())
+                ObdState.update(
+                    newStatus = "Waiting for car...",
+                    newRows = emptyList(),
+                    newSensorProgress = SensorProgress(0, 0),
+                )
                 val adapter = getSystemService(BluetoothManager::class.java).adapter
                 if (adapter == null || !adapter.isEnabled) {
-                    ObdState.update(newStatus = "Bluetooth is off")
+                    ObdState.update(
+                        newStatus = "Bluetooth is off",
+                        newSensorProgress = SensorProgress(0, 0),
+                    )
                     sleep(15_000)
                     continue
                 }
@@ -117,11 +132,17 @@ class ObdService : Service() {
                 while (running && !ObdState.scanning) {
                     if (tick % 10 == 0) dtcs = e.readDtcs()
                     tick++
-                    val rows = Monitor.rows(supported, { pid -> e.readPid(pid) }, dtcs)
+                    val progressStep = (supported.size / 20).coerceAtLeast(1)
+                    val rows = Monitor.rows(supported, { pid -> e.readPid(pid) }, dtcs) { completed, total ->
+                        if (completed % progressStep == 0 || completed == total) {
+                            ObdState.update(newSensorProgress = SensorProgress(completed, total))
+                        }
+                    }
                     logger.maybeLog(rows)
                     ObdState.update(
                         newStatus = "${rows.size} readings, ${rows.count { it.warning }} warnings",
                         newRows = rows,
+                        newSensorProgress = SensorProgress(supported.size, supported.size),
                     )
                     sleep(500)
                 }
@@ -129,7 +150,11 @@ class ObdService : Service() {
                 break
             } catch (ex: Exception) {
                 // Car off, adapter out of range, or connection dropped: try again later.
-                ObdState.update(newStatus = "Waiting for car...", newRows = emptyList())
+                ObdState.update(
+                    newStatus = "Waiting for car...",
+                    newRows = emptyList(),
+                    newSensorProgress = SensorProgress(0, 0),
+                )
             } finally {
                 elm?.close()
                 logger.close()

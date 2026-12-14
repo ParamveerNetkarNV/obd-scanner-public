@@ -3,17 +3,25 @@ package com.example.obdalerts
 import android.content.Context
 import java.util.concurrent.CopyOnWriteArrayList
 
+data class SensorProgress(val completed: Int, val total: Int)
+
 /** Latest data, shared between the background service, the phone screen and Android Auto. */
 object ObdState {
     @Volatile var rows: List<Row> = emptyList()
     @Volatile var status: String = "Not connected"
+    @Volatile var sensorProgress = SensorProgress(0, 0)
     /** True while the module scan has the adapter; the background service steps aside. */
     @Volatile var scanning: Boolean = false
     private val listeners = CopyOnWriteArrayList<() -> Unit>()
 
-    fun update(newStatus: String? = null, newRows: List<Row>? = null) {
+    fun update(
+        newStatus: String? = null,
+        newRows: List<Row>? = null,
+        newSensorProgress: SensorProgress? = null,
+    ) {
         newStatus?.let { status = it }
         newRows?.let { rows = it }
+        newSensorProgress?.let { sensorProgress = it }
         listeners.forEach { it() }
     }
 

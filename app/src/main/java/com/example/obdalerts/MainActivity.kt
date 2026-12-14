@@ -4,9 +4,11 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.ProgressDialog
 import android.bluetooth.BluetoothManager
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -23,6 +25,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.core.content.FileProvider
@@ -36,15 +39,22 @@ class MainActivity : Activity() {
     private lateinit var connectionText: TextView
     private lateinit var connectionDot: TextView
     private lateinit var readingsCount: TextView
+    private lateinit var sensorProgressLabel: TextView
+    private lateinit var sensorProgressBar: ProgressBar
     private lateinit var speedGauge: SpeedGauge
     private lateinit var voltageChart: VoltageChart
     private lateinit var voltageValue: TextView
+    private lateinit var rpmTrend: TrendChart
+    private lateinit var pedalTrend: TrendChart
     private lateinit var readingsContainer: LinearLayout
     private lateinit var warningCount: TextView
     private val metricCards = mutableMapOf<String, MetricCard>()
     private val voltageHistory = ArrayDeque<Float>()
+    private val rpmHistory = ArrayDeque<Float>()
+    private val pedalHistory = ArrayDeque<Float>()
     private val filterButtons = mutableListOf<Pair<TextView, Monitor.Mode>>()
     private val ui = Handler(Looper.getMainLooper())
+    private var scanProgressDialog: ProgressDialog? = null
     private var mode = Monitor.Mode.ALL
     private var renderedRows: List<Row>? = null
     private var renderedMode: Monitor.Mode? = null
@@ -69,8 +79,10 @@ class MainActivity : Activity() {
 
         content.addView(buildHeader())
         content.addView(buildConnectionCard(), marginParams(bottom = 16))
+        content.addView(buildSensorProgressCard(), marginParams(bottom = 12))
         content.addView(buildSpeedCard(), marginParams(bottom = 12))
         content.addView(buildMetricGrid(), marginParams(bottom = 18))
+        content.addView(buildTrendCharts(), marginParams(bottom = 18))
         content.addView(buildVoltageCard(), marginParams(bottom = 18))
         content.addView(buildActions(), marginParams(bottom = 20))
         content.addView(buildReadingsSection(), marginParams(bottom = 20))
@@ -147,6 +159,38 @@ class MainActivity : Activity() {
             }
             addView(warningCount, LinearLayout.LayoutParams(dp(76), ViewGroup.LayoutParams.WRAP_CONTENT))
         }
+    }
+
+    private fun buildSensorProgressCard(): View = card().apply {
+        orientation = LinearLayout.VERTICAL
+        val heading = LinearLayout(this@MainActivity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(label("LIVE SENSOR SWEEP", 11f, MUTED, true), LinearLayout.LayoutParams(
+                0,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                1f,
+            ))
+        }
+        addView(heading)
+        sensorProgressLabel = label("Waiting for ECU data", 11f, TEXT).apply {
+            setPadding(0, dp(5), 0, 0)
+        }
+        addView(sensorProgressLabel)
+        sensorProgressBar = ProgressBar(
+            this@MainActivity,
+            null,
+            android.R.attr.progressBarStyleHorizontal,
+        ).apply {
+            isIndeterminate = false
+            max = 100
+            progressTintList = ColorStateList.valueOf(ACCENT)
+            progressBackgroundTintList = ColorStateList.valueOf(SURFACE_LIGHT)
+        }
+        addView(sensorProgressBar, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            dp(7),
+        ).apply { topMargin = dp(10) })
     }
 
     private inner class VoltageChart(context: android.content.Context) : View(context) {
@@ -242,6 +286,107 @@ class MainActivity : Activity() {
         }
     }
 
+    private inner class TrendChart(
+        context: android.content.Context,
+        private val chartName: String,
+        private val maxValue: Float,
+        private val unit: String,
+        color: Int,
+    ) : View(context) {
+        private val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = SURFACE_LIGHT
+            strokeWidth = dp(1).toFloat()
+        }
+        private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = MUTED
+            textSize = dp(9).toFloat()
+        }
+        private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            this.color = color
+            style = Paint.Style.STROKE
+            strokeWidth = dp(2).toFloat()
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+        }
+        private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            this.color = Color.argb(35, Color.red(color), Color.green(color), Color.blue(color))
+        }
+        private val pointPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = color }
+        private var samples: List<Float> = emptyList()
+
+        fun update(values: List<Float>) {
+            samples = values
+            contentDescription = if (samples.isEmpty()) {
+                "$chartName trend unavailable: no readings yet"
+            } else {
+                val latest = "%.0f".format(java.util.Locale.US, samples.last())
+                "$chartName trend, ${samples.size} " +
+                    "${if (samples.size == 1) "sample" else "samples"}, latest $latest $unit"
+            }
+            invalidate()
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val left = dp(28).toFloat()
+            val right = width - dp(4).toFloat()
+            val top = dp(8).toFloat()
+            val bottom = height - dp(10).toFloat()
+            if (right <= left || bottom <= top) return
+
+            for (index in 0..2) {
+                val y = top + (bottom - top) * index / 2f
+                canvas.drawLine(left, y, right, y, gridPaint)
+                val value = maxValue * (2 - index) / 2f
+                val tick = if (unit == "rpm") {
+                    if (value == 0f) "0" else "${(value / 1000).toInt()}k"
+                } else {
+                    "${value.toInt()}$unit"
+                }
+                canvas.drawText(tick, 0f, y + dp(3), labelPaint)
+            }
+            if (samples.isEmpty()) {
+                labelPaint.textAlign = Paint.Align.CENTER
+                canvas.drawText(
+                    "No readings yet",
+                    (left + right) / 2f,
+                    (top + bottom) / 2f,
+                    labelPaint,
+                )
+                labelPaint.textAlign = Paint.Align.LEFT
+                return
+            }
+
+            val line = Path()
+            val fill = Path()
+            samples.forEachIndexed { index, sample ->
+                val x = if (samples.size == 1) {
+                    (left + right) / 2f
+                } else {
+                    left + (right - left) * index / (samples.size - 1)
+                }
+                val y = bottom -
+                    sample.coerceIn(0f, maxValue) / maxValue * (bottom - top)
+                if (index == 0) {
+                    line.moveTo(x, y)
+                    fill.moveTo(x, bottom)
+                    fill.lineTo(x, y)
+                } else {
+                    line.lineTo(x, y)
+                    fill.lineTo(x, y)
+                }
+                if (index == samples.lastIndex) fill.lineTo(x, bottom)
+            }
+            fill.close()
+            canvas.drawPath(fill, fillPaint)
+            canvas.drawPath(line, linePaint)
+            val last = samples.last()
+            val lastY = bottom - last.coerceIn(0f, maxValue) / maxValue * (bottom - top)
+            val lastX = if (samples.size == 1) (left + right) / 2f else right
+            canvas.drawCircle(lastX, lastY, dp(3).toFloat(), pointPaint)
+        }
+    }
+
     private fun buildSpeedCard(): View {
         val panel = card().apply {
             orientation = LinearLayout.VERTICAL
@@ -288,6 +433,29 @@ class MainActivity : Activity() {
         val metric = MetricCard(this, name, unit, max)
         metricCards[name] = metric
         return metric
+    }
+
+    private fun buildTrendCharts(): View = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        rpmTrend = TrendChart(this@MainActivity, "Engine RPM", 8000f, "rpm", ACCENT)
+        pedalTrend = TrendChart(this@MainActivity, "Accelerator pedal", 100f, "%", GREEN)
+        addView(trendCard("ENGINE RPM TREND", rpmTrend), weightedParams())
+        addView(trendCard("PEDAL POSITION TREND", pedalTrend), weightedParams().apply {
+            leftMargin = dp(10)
+        })
+    }
+
+    private fun trendCard(title: String, chart: TrendChart): LinearLayout = card().apply {
+        orientation = LinearLayout.VERTICAL
+        addView(label(title, 10f, MUTED, true))
+        addView(label("Last 60 live samples", 9f, MUTED).apply {
+            setPadding(0, dp(3), 0, 0)
+        })
+        chart.layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            dp(116),
+        ).apply { topMargin = dp(6) }
+        addView(chart)
     }
 
     private fun buildActions(): View = LinearLayout(this).apply {
@@ -370,6 +538,7 @@ class MainActivity : Activity() {
 
     private fun render() {
         val all = ObdState.rows
+        val newSensorSample = all.isNotEmpty() && renderedRows != all
         val connected = all.isNotEmpty() ||
             ObdState.status.startsWith("Connected", ignoreCase = true) ||
             ObdState.status.contains("readings", ignoreCase = true)
@@ -389,6 +558,24 @@ class MainActivity : Activity() {
         } else {
             "Choose your paired adapter to start"
         }
+        val sensorProgress = ObdState.sensorProgress
+        val returnedSensors = all.count { it.name != "Stored fault code" }
+        sensorProgressLabel.text = when {
+            !connected -> "Connect your paired adapter to begin"
+            sensorProgress.total == 0 -> "ECU has not reported supported sensor PIDs"
+            sensorProgress.completed >= sensorProgress.total ->
+                "Cycle complete · $returnedSensors readings from ${sensorProgress.total} PIDs"
+            else -> {
+                val percent = sensorProgress.completed * 100 / sensorProgress.total
+                "Reading PIDs ${sensorProgress.completed}/${sensorProgress.total} ($percent%) · " +
+                    "$returnedSensors readings in last cycle"
+            }
+        }
+        sensorProgressBar.progress = if (connected && sensorProgress.total > 0) {
+            (sensorProgress.completed * 100 / sensorProgress.total).coerceIn(0, 100)
+        } else {
+            0
+        }
         val warningTotal = all.count { it.warning }
         warningCount.text = "$warningTotal\n${if (warningTotal == 1) "WARNING" else "WARNINGS"}"
         warningCount.setTextColor(if (warningTotal > 0) AMBER else GREEN)
@@ -404,11 +591,21 @@ class MainActivity : Activity() {
             all.firstOrNull { it.name.startsWith("Accelerator pedal position") },
         )
         val voltage = all.firstOrNull { it.name == "Control module voltage" }
-        voltage?.numericValue()?.let {
-            voltageHistory.addLast(it)
-            while (voltageHistory.size > 60) voltageHistory.removeFirst()
+        if (newSensorSample) {
+            voltage?.numericValue()?.let {
+                addSample(voltageHistory, it)
+            }
+            all.firstOrNull { it.name == "Engine RPM" }?.numericValue()?.let {
+                addSample(rpmHistory, it)
+            }
+            all.firstOrNull { it.name.startsWith("Accelerator pedal position") }
+                ?.numericValue()?.let { addSample(pedalHistory, it) }
         }
-        if (!connected) voltageHistory.clear()
+        if (!connected) {
+            voltageHistory.clear()
+            rpmHistory.clear()
+            pedalHistory.clear()
+        }
         voltageValue.text = voltage?.value ?: "-- V"
         voltageValue.contentDescription = if (voltage == null) {
             "Control module voltage unavailable"
@@ -417,6 +614,8 @@ class MainActivity : Activity() {
         }
         voltageValue.setTextColor(if (voltage?.warning == true) AMBER else Color.WHITE)
         voltageChart.update(voltageHistory.toList(), voltage?.warning == true)
+        rpmTrend.update(rpmHistory.toList())
+        pedalTrend.update(pedalHistory.toList())
 
         filterButtons.forEach { (button, selected) ->
             button.background = rounded(if (selected == mode) ACCENT else SURFACE, 18)
@@ -427,6 +626,11 @@ class MainActivity : Activity() {
             renderedRows = all.toList()
             renderedMode = mode
         }
+    }
+
+    private fun addSample(history: ArrayDeque<Float>, value: Float) {
+        history.addLast(value)
+        while (history.size > 60) history.removeFirst()
     }
 
     private fun renderRows(rows: List<Row>) {
@@ -577,31 +781,72 @@ class MainActivity : Activity() {
     private fun startScan(address: String) {
         ObdState.scanning = true
         connectionText.text = "Scanning modules..."
+        showScanProgress()
         Thread {
             var elm: Elm327? = null
             try {
+                ui.post {
+                    scanProgressDialog?.setMessage(
+                        "Waiting for the live monitor to release the adapter..."
+                    )
+                }
                 Thread.sleep(4000)
                 val adapter = getSystemService(BluetoothManager::class.java).adapter
                 val e = Elm327(adapter.getRemoteDevice(address))
                 e.connect()
                 elm = e
-                val report = ModuleScan.run(e) { msg -> ui.post { connectionText.text = msg } }
+                val report = ModuleScan.run(e) { progress ->
+                    ui.post { updateScanProgress(progress) }
+                }
                 val dir = java.io.File(filesDir, "logs").apply { mkdirs() }
                 val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US)
                     .format(java.util.Date())
                 val file = java.io.File(dir, "scan-$stamp.txt")
                 file.writeText(report.text)
                 ui.post {
+                    dismissScanProgress()
                     connectionText.text = "Scan done: ${report.hits} module(s) replied"
                     shareFile(file, "text/plain")
                 }
             } catch (ex: Exception) {
-                ui.post { connectionText.text = "Scan error: ${ex.message}" }
+                ui.post {
+                    dismissScanProgress()
+                    connectionText.text = "Scan error: ${ex.message ?: "unknown error"}"
+                }
             } finally {
                 elm?.close()
                 ObdState.scanning = false
+                ui.post { dismissScanProgress() }
             }
         }.start()
+    }
+
+    private fun showScanProgress() {
+        scanProgressDialog?.dismiss()
+        scanProgressDialog = ProgressDialog(this).apply {
+            setTitle("Scanning vehicle modules")
+            setMessage("Connecting to OBD adapter...")
+            setProgressStyle(ProgressDialog.STYLE_HORIZONTAL)
+            max = ModuleScan.TOTAL_ADDRESSES
+            progress = 0
+            setProgressNumberFormat("%1d / %2d addresses")
+            setCancelable(false)
+            show()
+        }
+    }
+
+    private fun updateScanProgress(progress: ScanProgress) {
+        scanProgressDialog?.apply {
+            setMessage("${progress.phase} · ${progress.modulesFound} module(s) found")
+            setProgress(progress.completed.coerceIn(0, progress.total))
+        }
+        connectionText.text =
+            "Scanning ${progress.phase}: ${progress.completed}/${progress.total} addresses"
+    }
+
+    private fun dismissScanProgress() {
+        scanProgressDialog?.dismiss()
+        scanProgressDialog = null
     }
 
     private fun neededPermissions(): Array<String> {

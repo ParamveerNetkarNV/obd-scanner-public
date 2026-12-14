@@ -81,20 +81,29 @@ object SensorCatalog {
 object Monitor {
     enum class Mode { ALL, WARNINGS, OTHERS }
 
-    fun rows(supported: List<Int>, read: (Int) -> IntArray?, dtcs: List<String>): List<Row> {
+    fun rows(
+        supported: List<Int>,
+        read: (Int) -> IntArray?,
+        dtcs: List<String>,
+        progress: (completed: Int, total: Int) -> Unit = { _, _ -> },
+    ): List<Row> {
         val out = mutableListOf<Row>()
         dtcs.forEach { out += Row("Stored fault code", it, true) }
-        for (pid in supported) {
-            val data = read(pid) ?: continue
-            val sensor = SensorCatalog.byPid[pid]
-            if (sensor == null) {
-                // Supported by the car but not in our list: show the raw bytes.
-                val hex = data.joinToString(" ") { "%02X".format(it) }
-                out += Row("Unmapped standard PID %02X".format(pid), hex, false)
-            } else {
-                val v = sensor.decode(data)
-                out += Row(sensor.name, "%.1f %s".format(v, sensor.unit), sensor.warn(v))
+        progress(0, supported.size)
+        supported.forEachIndexed { index, pid ->
+            val data = read(pid)
+            if (data != null) {
+                val sensor = SensorCatalog.byPid[pid]
+                if (sensor == null) {
+                    // Supported by the car but not in our list: show the raw bytes.
+                    val hex = data.joinToString(" ") { "%02X".format(it) }
+                    out += Row("Unmapped standard PID %02X".format(pid), hex, false)
+                } else {
+                    val v = sensor.decode(data)
+                    out += Row(sensor.name, "%.1f %s".format(v, sensor.unit), sensor.warn(v))
+                }
             }
+            progress(index + 1, supported.size)
         }
         return out
     }

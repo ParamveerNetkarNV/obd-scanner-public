@@ -1,8 +1,9 @@
 # OBD Alerts
 
 Android app for monitoring OBD-II sensor data and showing vehicle alerts.
-The live dashboard includes a speed dial, engine and sensor cards, a rolling
-control-module-voltage graph, and a complete list of ECU readings and warnings.
+The live dashboard includes a speed dial, engine and sensor cards, rolling
+voltage, RPM and accelerator-pedal graphs, visible sensor-polling progress, and
+a complete list of ECU readings and warnings.
 
 ## Requirements
 
@@ -61,6 +62,10 @@ The app displays standardized OBD-II data exposed by the vehicle's engine ECU.
 Vehicles differ in which PIDs they support; unmapped standard PIDs are shown as
 raw bytes, and manufacturer-specific data or live ABS/airbag module sensors
 require vehicle-specific diagnostic support.
+The live sweep shows completed PID reads and readings returned by the ECU.
+RPM and pedal graphs populate only when the ECU reports those sensors. The
+read-only module scan shows progress across its 512 diagnostic addresses; this
+is address progress, not an estimate of remaining time.
 
 ## Logs and warning history
 
