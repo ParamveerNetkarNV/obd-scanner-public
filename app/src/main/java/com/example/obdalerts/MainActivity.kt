@@ -294,11 +294,11 @@ class MainActivity : Activity() {
         color: Int,
     ) : View(context) {
         private val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = SURFACE_LIGHT
+            this.color = SURFACE_LIGHT
             strokeWidth = dp(1).toFloat()
         }
         private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = MUTED
+            this.color = MUTED
             textSize = dp(9).toFloat()
         }
         private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
