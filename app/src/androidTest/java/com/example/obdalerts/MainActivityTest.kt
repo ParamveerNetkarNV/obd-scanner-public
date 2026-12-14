@@ -1,5 +1,7 @@
 package com.example.obdalerts
 
+import android.graphics.Color
+import android.widget.TextView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.espresso.Espresso.onView
 import androidx.test.espresso.assertion.ViewAssertions.matches
@@ -59,6 +61,16 @@ class MainActivityTest {
             onView(withContentDescription("Pedal position trend unavailable: no readings yet"))
                 .perform(scrollTo())
                 .check(matches(isDisplayed()))
+        }
+    }
+
+    @Test
+    fun warningHistoryUsesDarkTextOnLightDialog() {
+        ActivityScenario.launch(MainActivity::class.java).use {
+            onView(withText("Warning history")).perform(scrollTo(), click())
+            onView(withText("No warning events recorded yet.")).check { view, _ ->
+                assertEquals(Color.rgb(32, 42, 56), (view as TextView).currentTextColor)
+            }
         }
     }
 

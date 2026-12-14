@@ -847,7 +847,7 @@ class MainActivity : Activity() {
         val history = TextView(this).apply {
             text = events.joinToString("\n").ifEmpty { "No warning events recorded yet." }
             textSize = 14f
-            setTextColor(TEXT)
+            setTextColor(DIALOG_TEXT)
             typeface = Typeface.MONOSPACE
             setPadding(dp(18), dp(12), dp(18), dp(12))
         }
@@ -913,7 +913,7 @@ class MainActivity : Activity() {
         val title = sensor?.name ?: "Vehicle sensor"
         val text = TextView(this).apply {
             textSize = 14f
-            setTextColor(TEXT)
+            setTextColor(DIALOG_TEXT)
             setPadding(dp(18), dp(12), dp(18), dp(12))
             setTextIsSelectable(true)
         }
@@ -1363,6 +1363,7 @@ class MainActivity : Activity() {
         private val SURFACE = Color.rgb(22, 32, 49)
         private val SURFACE_LIGHT = Color.rgb(40, 54, 74)
         private val TEXT = Color.rgb(218, 228, 240)
+        private val DIALOG_TEXT = Color.rgb(32, 42, 56)
         private val MUTED = Color.rgb(140, 157, 179)
         private val ACCENT = Color.rgb(42, 155, 232)
         private val GREEN = Color.rgb(57, 204, 139)
