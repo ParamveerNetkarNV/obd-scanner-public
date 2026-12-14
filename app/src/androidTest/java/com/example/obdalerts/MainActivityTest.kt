@@ -54,7 +54,9 @@ class MainActivityTest {
 
         ActivityScenario.launch(MainActivity::class.java).use {
             onView(withText("ENGINE RUNNING")).perform(scrollTo()).check(matches(isDisplayed()))
-            onView(withText("13.8 V")).perform(scrollTo()).check(matches(isDisplayed()))
+            onView(withContentDescription("Control module voltage 13.8 V"))
+                .perform(scrollTo())
+                .check(matches(isDisplayed()))
             onView(withText("50.2")).perform(scrollTo()).check(matches(isDisplayed()))
             onView(withContentDescription("Vehicle speed 42.0 km/h"))
                 .perform(scrollTo())

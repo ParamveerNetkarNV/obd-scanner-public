@@ -410,6 +410,11 @@ class MainActivity : Activity() {
         }
         if (!connected) voltageHistory.clear()
         voltageValue.text = voltage?.value ?: "-- V"
+        voltageValue.contentDescription = if (voltage == null) {
+            "Control module voltage unavailable"
+        } else {
+            "Control module voltage ${voltage.value}"
+        }
         voltageValue.setTextColor(if (voltage?.warning == true) AMBER else Color.WHITE)
         voltageChart.update(voltageHistory.toList(), voltage?.warning == true)
 
