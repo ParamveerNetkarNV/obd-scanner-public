@@ -76,9 +76,9 @@ object SensorCatalog {
         0x46 to Sensor("Ambient air temperature", "°C", { a(it) - 40 }),
         0x47 to Sensor("Absolute throttle position B", "%", { pct(it) }),
         0x48 to Sensor("Absolute throttle position C", "%", { pct(it) }),
-        0x49 to Sensor("Accelerator pedal position D", "%", { pct(it) }),
-        0x4A to Sensor("Accelerator pedal position E", "%", { pct(it) }),
-        0x4B to Sensor("Accelerator pedal position F", "%", { pct(it) }),
+        0x49 to Sensor("Pedal position sensor D", "%", { pct(it) }),
+        0x4A to Sensor("Pedal position sensor E", "%", { pct(it) }),
+        0x4B to Sensor("Pedal position sensor F", "%", { pct(it) }),
         0x4C to Sensor("Commanded throttle actuator", "%", { pct(it) }),
         0x4D to Sensor("Time with MIL on", "min", { ab(it) }),
         0x4E to Sensor("Time since codes cleared", "min", { ab(it) }),
@@ -158,6 +158,12 @@ object SensorCatalog {
 /** Builds the list of rows for one poll cycle. */
 object Monitor {
     enum class Mode { ALL, WARNINGS, OTHERS }
+
+    private val priorityPids = listOf(0x05, 0x0C, 0x49, 0x4A, 0x4B)
+
+    /** Poll key live gauges even when an ECU's supported-PID bitmap is incomplete. */
+    fun pidsToRead(supported: List<Int>): List<Int> =
+        (supported + priorityPids).distinct().sorted()
 
     fun rows(
         supported: List<Int>,

@@ -48,11 +48,15 @@ class MainActivityTest {
             onView(withText("Warning history")).perform(scrollTo()).check(matches(isDisplayed()))
             onView(withText("VEHICLE SPEED")).perform(scrollTo()).check(matches(isDisplayed()))
             onView(withText("CONTROL MODULE VOLTAGE")).perform(scrollTo()).check(matches(isDisplayed()))
+            onView(withText("COOLANT TEMPERATURE")).perform(scrollTo()).check(matches(isDisplayed()))
+            onView(withContentDescription("Coolant temperature unavailable; no ECU reading returned"))
+                .perform(scrollTo())
+                .check(matches(isDisplayed()))
             onView(withText("No live data yet")).perform(scrollTo()).check(matches(isDisplayed()))
             onView(withContentDescription("Engine RPM trend unavailable: no readings yet"))
                 .perform(scrollTo())
                 .check(matches(isDisplayed()))
-            onView(withContentDescription("Accelerator pedal trend unavailable: no readings yet"))
+            onView(withContentDescription("Pedal position trend unavailable: no readings yet"))
                 .perform(scrollTo())
                 .check(matches(isDisplayed()))
         }
@@ -64,15 +68,16 @@ class MainActivityTest {
             newStatus = "Connected",
             newRows = listOf(
                 Row("Engine RPM", "1250.0 rpm", false),
+                Row("Coolant temperature", "91.0 °C", false),
                 Row("Vehicle speed", "42.0 km/h", false),
                 Row("Control module voltage", "13.8 V", false),
-                Row("Accelerator pedal position D", "50.2 %", false),
+                Row("Pedal position sensor D", "50.2 %", false),
             ),
             newSensorProgress = SensorProgress(2, 4),
         )
 
         ActivityScenario.launch(MainActivity::class.java).use {
-            onView(withText("Reading PIDs 2/4 (50%) · 4 readings in last cycle"))
+            onView(withText("Reading PIDs 2/4 (50%) · 5 readings in last cycle"))
                 .perform(scrollTo())
                 .check(matches(isDisplayed()))
             onView(withText("ENGINE RUNNING")).perform(scrollTo()).check(matches(isDisplayed()))
@@ -80,6 +85,9 @@ class MainActivityTest {
                 .perform(scrollTo())
                 .check(matches(isDisplayed()))
             onView(withText("50.2")).perform(scrollTo()).check(matches(isDisplayed()))
+            onView(withContentDescription("Pedal position 50.2 %"))
+                .perform(scrollTo())
+                .check(matches(isDisplayed()))
             onView(withContentDescription("Vehicle speed 42.0 km/h"))
                 .perform(scrollTo())
                 .check(matches(isDisplayed()))
@@ -89,14 +97,17 @@ class MainActivityTest {
             onView(withContentDescription("Engine RPM trend, 1 sample, latest 1250 rpm"))
                 .perform(scrollTo())
                 .check(matches(isDisplayed()))
-            onView(withContentDescription("Accelerator pedal trend, 1 sample, latest 50 %"))
+            onView(withContentDescription("Pedal position trend, 1 sample, latest 50 %"))
+                .perform(scrollTo())
+                .check(matches(isDisplayed()))
+            onView(withContentDescription("Coolant temperature 91.0 °C"))
                 .perform(scrollTo())
                 .check(matches(isDisplayed()))
         }
     }
 
     @Test
-    fun acceleratorPedalPidIsDecodedAsPercentage() {
+    fun pedalPositionPidIsDecodedAsPercentage() {
         val row = Monitor.rows(
             supported = listOf(0x49),
             read = {
@@ -111,7 +122,7 @@ class MainActivityTest {
             dtcs = emptyList(),
         ).single()
 
-        assertEquals("Accelerator pedal position D", row.name)
+        assertEquals("Pedal position sensor D", row.name)
         assertEquals("50.2 %", row.value)
         assertEquals(0x49, row.pid)
         assertEquals(listOf(128), row.exchange?.dataBytes)
@@ -132,7 +143,7 @@ class MainActivityTest {
     }
 
     @Test
-    fun tappingEngineTrendOpensThreeLevelsAndRawSessionHistory() {
+    fun tappingEngineTrendShowsReadableDetailsAndRawSessionHistory() {
         val exchange = ObdExchange(
             pid = 0x0C,
             request = "010C",
@@ -150,16 +161,16 @@ class MainActivityTest {
                 .perform(scrollTo(), click())
             onView(withText(containsString("LEVEL 1 · LIVE READING")))
                 .check(matches(isDisplayed()))
-            onView(withText("PID details")).perform(click())
-            onView(withText(containsString("PID: 0x0C (12)"))).check(matches(isDisplayed()))
-            onView(withText("Raw messages")).perform(click())
+            onView(withText("More details")).perform(click())
+            onView(withText(containsString("Sensor reference: OBD-II PID 0x0C")))
+                .check(matches(isDisplayed()))
             onView(withText(containsString("7E8 04 41 0C 13 88")))
                 .check(matches(isDisplayed()))
         }
     }
 
     @Test
-    fun tappingVoltageReadingShowsItsPidAndFormula() {
+    fun tappingVoltageReadingShowsItsSensorReference() {
         val exchange = ObdExchange(
             pid = 0x42,
             request = "0142",
@@ -175,11 +186,40 @@ class MainActivityTest {
         ActivityScenario.launch(MainActivity::class.java).use {
             onView(withContentDescription("Control module voltage 12.9 V"))
                 .perform(scrollTo(), click())
-            onView(withText("PID details")).perform(click())
-            onView(withText(containsString("PID: 0x42 (66)"))).check(matches(isDisplayed()))
-            onView(withText(containsString("(256 * A + B) / 1000")))
+            onView(withText("More details")).perform(click())
+            onView(withText(containsString("Sensor reference: OBD-II PID 0x42")))
                 .check(matches(isDisplayed()))
         }
+    }
+
+    @Test
+    fun liveWarningPanelShowsReadableAlertText() {
+        ObdState.update(
+            newStatus = "Connected",
+            newRows = listOf(
+                Row("Coolant temperature", "110.0 °C", true),
+                Row("Stored fault code", "P0133", true),
+            ),
+        )
+
+        ActivityScenario.launch(MainActivity::class.java).use {
+            onView(withText("2 active alerts · review below"))
+                .perform(scrollTo())
+                .check(matches(isDisplayed()))
+            onView(withText(containsString("Coolant temperature: 110.0 °C")))
+                .perform(scrollTo())
+                .check(matches(isDisplayed()))
+            onView(withText(containsString("Stored fault code: P0133")))
+                .perform(scrollTo())
+                .check(matches(isDisplayed()))
+        }
+    }
+
+    @Test
+    fun keyLiveSensorsArePolledEvenWhenNotInSupportedPidList() {
+        val pids = Monitor.pidsToRead(listOf(0x0D))
+
+        assertEquals(listOf(0x05, 0x0C, 0x0D, 0x49, 0x4A, 0x4B), pids)
     }
 
     @Test

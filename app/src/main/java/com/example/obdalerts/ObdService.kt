@@ -125,8 +125,12 @@ class ObdService : Service() {
                 e.connect()
                 elm = e
                 ObdState.resetSensorSession()
-                val supported = e.readSupportedPids()
-                ObdState.update(newStatus = "Connected. ${supported.size} sensors found.")
+                val advertisedPids = e.readSupportedPids()
+                val supported = Monitor.pidsToRead(advertisedPids)
+                ObdState.update(
+                    newStatus = "Connected. ${advertisedPids.size} supported PIDs; " +
+                        "polling ${supported.size} readings including key live sensors."
+                )
 
                 var tick = 0
                 var dtcs: List<String> = emptyList()
