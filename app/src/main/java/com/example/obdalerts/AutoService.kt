@@ -24,9 +24,8 @@ class AutoService : CarAppService() {
 
     override fun onCreateSession(): Session = object : Session() {
         override fun onCreateScreen(intent: Intent): Screen {
-            try {
-                if (Prefs.adapter(carContext) != null) ObdService.start(carContext)
-            } catch (_: Exception) {
+            if (Prefs.auto(carContext) && Prefs.adapter(carContext) != null) {
+                ObdService.start(carContext)
             }
             return ObdScreen(carContext)
         }
@@ -34,7 +33,7 @@ class AutoService : CarAppService() {
 }
 
 class ObdScreen(ctx: CarContext) : Screen(ctx) {
-    private var mode = Monitor.Mode.WARNINGS
+    private var mode = Monitor.Mode.ALL
     private val handler = Handler(Looper.getMainLooper())
     private val tick = object : Runnable {
         override fun run() {
@@ -82,9 +81,16 @@ class ObdScreen(ctx: CarContext) : Screen(ctx) {
                 invalidate()
             }
             .build()
+        val rpm = ObdState.rows.firstOrNull { it.name == "Engine RPM" }
+            ?.value?.substringBefore(' ')?.toFloatOrNull()
+        val title = when {
+            rpm != null && rpm > 0f -> "Engine running"
+            rpm != null -> "Engine off"
+            else -> ObdState.status
+        }
         return ListTemplate.Builder()
             .setSingleList(list.build())
-            .setTitle(ObdState.status)
+            .setTitle(title)
             .setHeaderAction(Action.APP_ICON)
             .setActionStrip(ActionStrip.Builder().addAction(filter).build())
             .build()

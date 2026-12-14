@@ -99,7 +99,7 @@ class ObdService : Service() {
             }
             var elm: Elm327? = null
             try {
-                ObdState.update(newStatus = "Waiting for car...")
+                ObdState.update(newStatus = "Waiting for car...", newRows = emptyList())
                 val adapter = getSystemService(BluetoothManager::class.java).adapter
                 if (adapter == null || !adapter.isEnabled) {
                     ObdState.update(newStatus = "Bluetooth is off")
@@ -129,7 +129,7 @@ class ObdService : Service() {
                 break
             } catch (ex: Exception) {
                 // Car off, adapter out of range, or connection dropped: try again later.
-                ObdState.update(newStatus = "Waiting for car...")
+                ObdState.update(newStatus = "Waiting for car...", newRows = emptyList())
             } finally {
                 elm?.close()
                 logger.close()

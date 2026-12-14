@@ -13,6 +13,7 @@
 
     <application
         android:label="OBD Alerts"
+        android:icon="@drawable/ic_obd_alerts"
         android:allowBackup="false"
         android:theme="@android:style/Theme.DeviceDefault.Light.DarkActionBar">
 

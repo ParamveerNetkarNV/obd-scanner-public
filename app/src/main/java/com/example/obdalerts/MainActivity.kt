@@ -7,74 +7,75 @@ import android.app.AlertDialog
 import android.bluetooth.BluetoothManager
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RectF
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.core.content.FileProvider
+import java.util.ArrayDeque
+import kotlin.math.cos
+import kotlin.math.min
+import kotlin.math.sin
 
 class MainActivity : Activity() {
 
-    private lateinit var status: TextView
-    private lateinit var body: TextView
+    private lateinit var connectionText: TextView
+    private lateinit var connectionDot: TextView
+    private lateinit var readingsCount: TextView
+    private lateinit var speedGauge: SpeedGauge
+    private lateinit var voltageChart: VoltageChart
+    private lateinit var voltageValue: TextView
+    private lateinit var readingsContainer: LinearLayout
+    private lateinit var warningCount: TextView
+    private val metricCards = mutableMapOf<String, MetricCard>()
+    private val voltageHistory = ArrayDeque<Float>()
+    private val filterButtons = mutableListOf<Pair<TextView, Monitor.Mode>>()
     private val ui = Handler(Looper.getMainLooper())
     private var mode = Monitor.Mode.ALL
+    private var renderedRows: List<Row>? = null
+    private var renderedMode: Monitor.Mode? = null
     private val listener: () -> Unit = { ui.post { render() } }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val pad = (12 * resources.displayMetrics.density).toInt()
+        window.statusBarColor = Color.rgb(11, 18, 32)
+        window.navigationBarColor = Color.rgb(11, 18, 32)
+        window.decorView.systemUiVisibility = 0
 
-        status = TextView(this).apply { textSize = 15f }
-        body = TextView(this).apply { textSize = 14f; typeface = Typeface.MONOSPACE }
-
-        val filters = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            addView(filterButton("All", Monitor.Mode.ALL))
-            addView(filterButton("Warnings", Monitor.Mode.WARNINGS))
-            addView(filterButton("Others", Monitor.Mode.OTHERS))
-        }
-        val scroll = ScrollView(this).apply { addView(body) }
-
-        val chooseBtn = Button(this).apply {
-            text = "Choose OBD adapter (auto-connect)"
-            setOnClickListener { requestPermissionsThenPick() }
-        }
-        val stopBtn = Button(this).apply {
-            text = "Stop auto-connect"
-            setOnClickListener { ObdService.stop(this@MainActivity) }
-        }
-        val shareBtn = Button(this).apply {
-            text = "Share today's log"
-            setOnClickListener { shareToday() }
-        }
-
-        val scanBtn = Button(this).apply {
-            text = "Scan car modules (read-only)"
-            setOnClickListener { confirmScan() }
-        }
-
-        setContentView(LinearLayout(this).apply {
+        val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(pad, pad, pad, pad)
-            addView(chooseBtn)
-            addView(stopBtn)
-            addView(shareBtn)
-            addView(scanBtn)
-            addView(filters)
-            addView(status)
-            addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
-        })
+            setBackgroundColor(BG)
+            setPadding(dp(16), 0, dp(16), dp(16))
+        }
+        val scroll = ScrollView(this).apply {
+            isFillViewport = true
+            addView(content)
+        }
+
+        content.addView(buildHeader())
+        content.addView(buildConnectionCard(), marginParams(bottom = 16))
+        content.addView(buildSpeedCard(), marginParams(bottom = 12))
+        content.addView(buildMetricGrid(), marginParams(bottom = 18))
+        content.addView(buildVoltageCard(), marginParams(bottom = 18))
+        content.addView(buildActions(), marginParams(bottom = 20))
+        content.addView(buildReadingsSection(), marginParams(bottom = 20))
+        setContentView(scroll)
 
         Thread { SensorLogger(this).pruneOlderThan(30) }.start()
-
-        // If auto-connect was already set up, make sure the service is running.
         if (Prefs.auto(this) && hasPermissions()) ObdService.start(this)
     }
 
@@ -89,29 +90,420 @@ class MainActivity : Activity() {
         super.onStop()
     }
 
-    private fun filterButton(label: String, m: Monitor.Mode): Button =
+    private fun buildHeader(): View = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(dp(4), dp(18), dp(4), dp(18))
+        addView(label("OBD ALERTS", 22f, Color.WHITE, true))
+        addView(label("LIVE VEHICLE MONITOR", 11f, MUTED, true).apply {
+            letterSpacing = 0.12f
+            setPadding(0, dp(3), 0, 0)
+        })
+    }
+
+    private fun buildVoltageCard(): View = card().apply {
+        orientation = LinearLayout.VERTICAL
+        val heading = LinearLayout(this@MainActivity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(label("CONTROL MODULE VOLTAGE", 12f, MUTED, true), LinearLayout.LayoutParams(
+                0,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                1f,
+            ))
+            voltageValue = label("-- V", 20f, Color.WHITE, true)
+            addView(voltageValue)
+        }
+        addView(heading)
+        addView(label("Live voltage trend · last 60 ECU readings", 11f, MUTED).apply {
+            setPadding(0, dp(4), 0, 0)
+        })
+        voltageChart = VoltageChart(this@MainActivity).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                dp(145),
+            ).apply { topMargin = dp(8) }
+        }
+        addView(voltageChart)
+    }
+
+    private fun buildConnectionCard(): View {
+        connectionText = label("Not connected", 14f, Color.WHITE, true)
+        connectionDot = label("●", 16f, MUTED, true)
+        readingsCount = label("Waiting for vehicle data", 12f, MUTED)
+        return card().apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(connectionDot, LinearLayout.LayoutParams(dp(28), ViewGroup.LayoutParams.WRAP_CONTENT))
+            val textColumn = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(connectionText)
+                addView(readingsCount.apply { setPadding(0, dp(3), 0, 0) })
+            }
+            addView(textColumn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            warningCount = label("0\nWARNINGS", 11f, GREEN, true).apply {
+                gravity = Gravity.CENTER
+                textAlignment = View.TEXT_ALIGNMENT_CENTER
+            }
+            addView(warningCount, LinearLayout.LayoutParams(dp(76), ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+    }
+
+    private inner class VoltageChart(context: android.content.Context) : View(context) {
+        private val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = SURFACE_LIGHT
+            strokeWidth = dp(1).toFloat()
+        }
+        private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = MUTED
+            textSize = dp(10).toFloat()
+        }
+        private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = ACCENT
+            style = Paint.Style.STROKE
+            strokeWidth = dp(3).toFloat()
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+        }
+        private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(45, 42, 155, 232)
+            style = Paint.Style.FILL
+        }
+        private val pointPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = ACCENT }
+        private var samples: List<Float> = emptyList()
+
+        fun update(values: List<Float>, warning: Boolean) {
+            samples = values
+            val color = if (warning) AMBER else ACCENT
+            linePaint.color = color
+            pointPaint.color = color
+            fillPaint.color = Color.argb(
+                45,
+                Color.red(color),
+                Color.green(color),
+                Color.blue(color),
+            )
+            contentDescription = if (samples.isEmpty()) {
+                "No voltage samples yet"
+            } else {
+                "Voltage history chart, ${samples.size} " +
+                    if (samples.size == 1) "sample" else "samples"
+            }
+            invalidate()
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val left = dp(34).toFloat()
+            val right = width - dp(5).toFloat()
+            val top = dp(8).toFloat()
+            val bottom = height - dp(15).toFloat()
+            if (right <= left || bottom <= top) return
+
+            val gridValues = floatArrayOf(16f, 14f, 12f, 10f)
+            gridValues.forEachIndexed { index, value ->
+                val y = top + (bottom - top) * index / (gridValues.size - 1)
+                canvas.drawLine(left, y, right, y, gridPaint)
+                canvas.drawText("${value.toInt()}V", 0f, y + dp(4), labelPaint)
+            }
+            if (samples.isEmpty()) {
+                labelPaint.textAlign = Paint.Align.CENTER
+                canvas.drawText("Waiting for voltage readings", (left + right) / 2f, (top + bottom) / 2f, labelPaint)
+                labelPaint.textAlign = Paint.Align.LEFT
+                return
+            }
+
+            val line = Path()
+            val fill = Path()
+            samples.forEachIndexed { index, sample ->
+                val x = if (samples.size == 1) {
+                    (left + right) / 2f
+                } else {
+                    left + (right - left) * index / (samples.size - 1)
+                }
+                val y = bottom - (sample.coerceIn(10f, 16f) - 10f) / 6f * (bottom - top)
+                if (index == 0) {
+                    line.moveTo(x, y)
+                    fill.moveTo(x, bottom)
+                    fill.lineTo(x, y)
+                } else {
+                    line.lineTo(x, y)
+                    fill.lineTo(x, y)
+                }
+                if (index == samples.lastIndex) fill.lineTo(x, bottom)
+            }
+            fill.close()
+            canvas.drawPath(fill, fillPaint)
+            canvas.drawPath(line, linePaint)
+            val last = samples.last()
+            val lastY = bottom - (last.coerceIn(10f, 16f) - 10f) / 6f * (bottom - top)
+            val lastX = if (samples.size == 1) (left + right) / 2f else right
+            canvas.drawCircle(lastX, lastY, dp(4).toFloat(), pointPaint)
+        }
+    }
+
+    private fun buildSpeedCard(): View {
+        val panel = card().apply {
+            orientation = LinearLayout.VERTICAL
+            addView(label("VEHICLE SPEED", 12f, MUTED, true))
+            speedGauge = SpeedGauge(this@MainActivity).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    dp(190),
+                ).apply { topMargin = dp(4) }
+            }
+            addView(speedGauge)
+            addView(label("Live speed from your vehicle ECU", 11f, MUTED).apply {
+                gravity = Gravity.CENTER
+            })
+        }
+        return panel
+    }
+
+    private fun buildMetricGrid(): View = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        val firstRow = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.HORIZONTAL }
+        val secondRow = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.HORIZONTAL }
+        firstRow.addView(metricCard("Engine RPM", "rpm", 8000f), weightedParams())
+        firstRow.addView(metricCard("Coolant temperature", "°C", 130f), weightedParams().apply {
+            leftMargin = dp(10)
+        })
+        secondRow.addView(metricCard("Fuel level", "%", 100f), weightedParams())
+        secondRow.addView(metricCard("Engine load", "%", 100f), weightedParams().apply {
+            leftMargin = dp(10)
+        })
+        val thirdRow = metricCard("Accelerator pedal", "%", 100f)
+        addView(firstRow)
+        addView(secondRow, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+        ).apply { topMargin = dp(10) })
+        addView(thirdRow, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+        ).apply { topMargin = dp(10) })
+    }
+
+    private fun metricCard(name: String, unit: String, max: Float): View {
+        val metric = MetricCard(this, name, unit, max)
+        metricCards[name] = metric
+        return metric
+    }
+
+    private fun buildActions(): View = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        addView(label("QUICK ACTIONS", 12f, MUTED, true).apply {
+            setPadding(dp(2), 0, 0, dp(8))
+        })
+        val firstRow = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.HORIZONTAL }
+        firstRow.addView(actionButton("Choose OBD adapter") { requestPermissionsThenPick() }, weightedParams())
+        firstRow.addView(actionButton("Scan modules") { confirmScan() }, weightedParams().apply {
+            leftMargin = dp(8)
+        })
+        val secondRow = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.HORIZONTAL }
+        secondRow.addView(actionButton("Share today's log") { shareToday() }, weightedParams())
+        secondRow.addView(actionButton("Stop auto-connect") {
+            ObdService.stop(this@MainActivity)
+        }, weightedParams().apply { leftMargin = dp(8) })
+        addView(firstRow)
+        addView(secondRow, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+        ).apply { topMargin = dp(8) })
+    }
+
+    private fun buildReadingsSection(): View = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        val heading = LinearLayout(this@MainActivity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(label("ALL LIVE DATA", 15f, Color.WHITE, true), LinearLayout.LayoutParams(
+                0,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                1f,
+            ))
+            addView(label("Standard OBD-II readings supported by your ECU", 10f, MUTED))
+        }
+        addView(heading)
+        val filters = LinearLayout(this@MainActivity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(10), 0, dp(10))
+            addView(filterButton("All", Monitor.Mode.ALL))
+            addView(filterButton("Warnings", Monitor.Mode.WARNINGS), marginParams(left = 7))
+            addView(filterButton("Other", Monitor.Mode.OTHERS), marginParams(left = 7))
+        }
+        addView(filters)
+        readingsContainer = LinearLayout(this@MainActivity).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        addView(readingsContainer)
+    }
+
+    private fun actionButton(text: String, action: () -> Unit): Button =
         Button(this).apply {
-            text = label
-            setOnClickListener { mode = m; render() }
+            this.text = text
+            textSize = 12f
+            isAllCaps = false
+            setTextColor(Color.WHITE)
+            background = rounded(SURFACE_LIGHT, 12)
+            minHeight = dp(48)
+            setPadding(dp(8), 0, dp(8), 0)
+            setOnClickListener { action() }
+        }
+
+    private fun filterButton(text: String, selectedMode: Monitor.Mode): TextView =
+        label(text, 12f, Color.WHITE, true).apply {
+            gravity = Gravity.CENTER
+            setPadding(dp(13), dp(8), dp(13), dp(8))
+            setOnClickListener {
+                mode = selectedMode
+                render()
+            }
+            filterButtons += this to selectedMode
         }
 
     private fun render() {
         val all = ObdState.rows
-        val rows = Monitor.filter(all, mode)
-        status.text = ObdState.status
-        body.text = if (rows.isEmpty()) {
-            "Nothing to show"
+        val connected = all.isNotEmpty() ||
+            ObdState.status.startsWith("Connected", ignoreCase = true) ||
+            ObdState.status.contains("readings", ignoreCase = true)
+        val rpm = all.firstOrNull { it.name == "Engine RPM" }?.numericValue()
+        connectionText.text = when {
+            connected && rpm != null && rpm > 0f -> "ENGINE RUNNING"
+            connected && rpm != null -> "ENGINE OFF"
+            connected -> "ADAPTER CONNECTED"
+            ObdState.status == "Stopped" -> "Monitoring stopped"
+            else -> ObdState.status
+        }
+        connectionDot.setTextColor(
+            if (connected && rpm != null && rpm > 0f) GREEN else if (connected) ACCENT else MUTED,
+        )
+        readingsCount.text = if (connected) {
+            "${all.size} live readings available"
         } else {
-            rows.joinToString("\n") { r ->
-                (if (r.warning) "! " else "  ") + "%-28s %s".format(r.name, r.value)
+            "Choose your paired adapter to start"
+        }
+        val warningTotal = all.count { it.warning }
+        warningCount.text = "$warningTotal\n${if (warningTotal == 1) "WARNING" else "WARNINGS"}"
+        warningCount.setTextColor(if (warningTotal > 0) AMBER else GREEN)
+
+        val speed = all.firstOrNull { it.name == "Vehicle speed" }
+        val speedValue = speed?.numericValue()
+        speedGauge.update(speedValue, speed?.value?.substringAfter(' ')?.trim().orEmpty())
+        metricCards["Engine RPM"]?.update(all.firstOrNull { it.name == "Engine RPM" })
+        metricCards["Coolant temperature"]?.update(all.firstOrNull { it.name == "Coolant temperature" })
+        metricCards["Fuel level"]?.update(all.firstOrNull { it.name == "Fuel level" })
+        metricCards["Engine load"]?.update(all.firstOrNull { it.name == "Engine load" })
+        metricCards["Accelerator pedal"]?.update(
+            all.firstOrNull { it.name.startsWith("Accelerator pedal position") },
+        )
+        val voltage = all.firstOrNull { it.name == "Control module voltage" }
+        voltage?.numericValue()?.let {
+            voltageHistory.addLast(it)
+            while (voltageHistory.size > 60) voltageHistory.removeFirst()
+        }
+        if (!connected) voltageHistory.clear()
+        voltageValue.text = voltage?.value ?: "-- V"
+        voltageValue.setTextColor(if (voltage?.warning == true) AMBER else Color.WHITE)
+        voltageChart.update(voltageHistory.toList(), voltage?.warning == true)
+
+        filterButtons.forEach { (button, selected) ->
+            button.background = rounded(if (selected == mode) ACCENT else SURFACE, 18)
+            button.setTextColor(if (selected == mode) Color.WHITE else MUTED)
+        }
+        if (renderedRows != all || renderedMode != mode) {
+            renderRows(Monitor.filter(all, mode))
+            renderedRows = all.toList()
+            renderedMode = mode
+        }
+    }
+
+    private fun renderRows(rows: List<Row>) {
+        readingsContainer.removeAllViews()
+        if (rows.isEmpty()) {
+            val empty = card().apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                addView(label(
+                    if (ObdState.rows.isEmpty()) "No live data yet" else "No readings in this filter",
+                    15f,
+                    Color.WHITE,
+                    true,
+                ).apply { gravity = Gravity.CENTER })
+                addView(label(
+                    if (ObdState.rows.isEmpty()) {
+                        "Connect your OBD adapter and turn the ignition on."
+                    } else {
+                        "Try another filter to see the other ECU readings."
+                    },
+                    12f,
+                    MUTED,
+                ).apply {
+                    gravity = Gravity.CENTER
+                    setPadding(0, dp(6), 0, 0)
+                })
+            }
+            readingsContainer.addView(empty)
+            return
+        }
+        rows.groupBy(::sectionFor).forEach { (section, sectionRows) ->
+            readingsContainer.addView(label(section, 11f, ACCENT, true).apply {
+                setPadding(dp(2), dp(12), dp(2), dp(6))
+            })
+            sectionRows.forEachIndexed { index, row ->
+                val rowCard = card().apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    val accent = View(this@MainActivity).apply {
+                        background = rounded(if (row.warning) AMBER else ACCENT, 3)
+                    }
+                    addView(accent, LinearLayout.LayoutParams(dp(3), dp(34)).apply {
+                        rightMargin = dp(12)
+                    })
+                    addView(label(row.name, 13f, Color.WHITE, row.warning), LinearLayout.LayoutParams(
+                        0,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        1f,
+                    ))
+                    addView(label(row.value, 13f, if (row.warning) AMBER else TEXT, true).apply {
+                        gravity = Gravity.CENTER_VERTICAL or Gravity.END
+                    })
+                }
+                readingsContainer.addView(rowCard, LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply {
+                    if (index > 0) topMargin = dp(6)
+                })
             }
         }
     }
 
+    private fun sectionFor(row: Row): String {
+        val name = row.name.lowercase()
+        return when {
+            name == "stored fault code" -> "DIAGNOSTIC TROUBLE CODES"
+            name.startsWith("unmapped standard pid") -> "OTHER ECU DATA"
+            name.contains("accelerator") || name.contains("throttle") ||
+                name.contains("intake") || name.contains("airflow") ||
+                name.contains("air flow") || name.contains("egr") ||
+                name.contains("manifold") -> "AIR & THROTTLE"
+            name.contains("fuel") || name.contains("trim") || name.contains("evaporative") ||
+                name.contains("ethanol") -> "FUEL & EMISSIONS"
+            name.contains("temperature") || name.contains("temp") -> "TEMPERATURES"
+            name.contains("voltage") || name.contains("pressure") || name.contains("distance") ||
+                name.contains("time") || name.contains("warm-up") ||
+                name.contains("battery") -> "VEHICLE & ELECTRICAL"
+            else -> "ENGINE & PERFORMANCE"
+        }
+    }
+
+    private fun Row.numericValue(): Float? =
+        value.substringBefore(' ').toFloatOrNull()
+
     private fun shareToday() {
         val file = SensorLogger(this).todayFile()
         if (!file.exists()) {
-            status.text = "No log for today yet."
+            connectionText.text = "No log for today yet"
             return
         }
         shareFile(file, "text/csv")
@@ -130,7 +522,7 @@ class MainActivity : Activity() {
     private fun confirmScan() {
         val address = Prefs.adapter(this)
         if (address == null || !hasPermissions()) {
-            status.text = "Choose your adapter first (top button)."
+            connectionText.text = "Choose your adapter before scanning"
             return
         }
         AlertDialog.Builder(this)
@@ -148,27 +540,27 @@ class MainActivity : Activity() {
     @SuppressLint("MissingPermission")
     private fun startScan(address: String) {
         ObdState.scanning = true
-        status.text = "Scanning... keep the phone near the adapter"
+        connectionText.text = "Scanning modules..."
         Thread {
             var elm: Elm327? = null
             try {
-                Thread.sleep(4000) // let the background service release the adapter
+                Thread.sleep(4000)
                 val adapter = getSystemService(BluetoothManager::class.java).adapter
                 val e = Elm327(adapter.getRemoteDevice(address))
                 e.connect()
                 elm = e
-                val report = ModuleScan.run(e) { msg -> ui.post { status.text = msg } }
+                val report = ModuleScan.run(e) { msg -> ui.post { connectionText.text = msg } }
                 val dir = java.io.File(filesDir, "logs").apply { mkdirs() }
                 val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US)
                     .format(java.util.Date())
                 val file = java.io.File(dir, "scan-$stamp.txt")
                 file.writeText(report.text)
                 ui.post {
-                    status.text = "Scan done: ${report.hits} module(s) replied"
+                    connectionText.text = "Scan done: ${report.hits} module(s) replied"
                     shareFile(file, "text/plain")
                 }
             } catch (ex: Exception) {
-                ui.post { status.text = "Scan error: ${ex.message}" }
+                ui.post { connectionText.text = "Scan error: ${ex.message}" }
             } finally {
                 elm?.close()
                 ObdState.scanning = false
@@ -196,7 +588,8 @@ class MainActivity : Activity() {
         permissions: Array<out String>,
         grantResults: IntArray,
     ) {
-        if (hasPermissions()) pickDevice() else status.text = "Permission denied"
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (hasPermissions()) pickDevice() else connectionText.text = "Permission denied"
     }
 
     @SuppressLint("MissingPermission")
@@ -204,7 +597,7 @@ class MainActivity : Activity() {
         val adapter = getSystemService(BluetoothManager::class.java)?.adapter
         val devices = adapter?.bondedDevices?.toList().orEmpty()
         if (devices.isEmpty()) {
-            status.text = "No paired devices. Pair the adapter in Android Bluetooth settings first."
+            connectionText.text = "Pair the adapter in Android Bluetooth settings first"
             return
         }
         AlertDialog.Builder(this)
@@ -212,8 +605,173 @@ class MainActivity : Activity() {
             .setItems(devices.map { "${it.name} (${it.address})" }.toTypedArray()) { _, i ->
                 Prefs.save(this, devices[i].address, true)
                 ObdService.start(this)
-                status.text = "Auto-connect on for ${devices[i].name}"
+                connectionText.text = "Connecting to ${devices[i].name}..."
             }
             .show()
+    }
+
+    private fun label(text: String, size: Float, color: Int, bold: Boolean = false) =
+        TextView(this).apply {
+            this.text = text
+            textSize = size
+            setTextColor(color)
+            if (bold) setTypeface(typeface, Typeface.BOLD)
+        }
+
+    private fun card(): LinearLayout = LinearLayout(this).apply {
+        setPadding(dp(15), dp(14), dp(15), dp(14))
+        background = rounded(SURFACE, 16)
+    }
+
+    private fun rounded(color: Int, radius: Int) = GradientDrawable().apply {
+        setColor(color)
+        cornerRadius = dp(radius).toFloat()
+    }
+
+    private fun weightedParams() = LinearLayout.LayoutParams(
+        0,
+        ViewGroup.LayoutParams.WRAP_CONTENT,
+        1f,
+    )
+
+    private fun marginParams(left: Int = 0, bottom: Int = 0) = LinearLayout.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT,
+        ViewGroup.LayoutParams.WRAP_CONTENT,
+    ).apply {
+        if (left > 0) leftMargin = dp(left)
+        if (bottom > 0) bottomMargin = dp(bottom)
+    }
+
+    private fun dp(value: Int): Int =
+        (value * resources.displayMetrics.density + 0.5f).toInt()
+
+    private inner class MetricCard(
+        context: android.content.Context,
+        private val name: String,
+        private val unit: String,
+        private val max: Float,
+    ) : LinearLayout(context) {
+        private val valueText: TextView
+        private val track: View
+        private var fraction = 0f
+
+        init {
+            orientation = VERTICAL
+            setPadding(dp(13), dp(12), dp(13), dp(12))
+            background = rounded(SURFACE, 14)
+            addView(label(name.uppercase(), 10f, MUTED, true))
+            valueText = label("--", 21f, Color.WHITE, true).apply {
+                setPadding(0, dp(8), 0, dp(1))
+            }
+            addView(valueText)
+            addView(label(unit, 11f, MUTED))
+            track = View(context).apply {
+                background = rounded(SURFACE_LIGHT, 5)
+                contentDescription = "$name level"
+            }
+            addView(track, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                dp(5),
+            ).apply { topMargin = dp(10) })
+        }
+
+        fun update(row: Row?) {
+            valueText.text = row?.value?.removeSuffix(" $unit") ?: "--"
+            fraction = ((row?.numericValue() ?: 0f) / max).coerceIn(0f, 1f)
+            valueText.setTextColor(if (row?.warning == true) AMBER else Color.WHITE)
+            track.background = rounded(
+                if (row?.warning == true) AMBER else if (row == null) SURFACE_LIGHT else ACCENT,
+                5,
+            )
+            track.scaleX = fraction.coerceAtLeast(if (row == null) 1f else 0.08f)
+            track.pivotX = 0f
+        }
+    }
+
+    private inner class SpeedGauge(context: android.content.Context) : View(context) {
+        private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = SURFACE_LIGHT
+            style = Paint.Style.STROKE
+            strokeWidth = dp(11).toFloat()
+            strokeCap = Paint.Cap.ROUND
+        }
+        private val valuePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textAlign = Paint.Align.CENTER
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+        private val unitPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = MUTED
+            textAlign = Paint.Align.CENTER
+            textSize = dp(12).toFloat()
+        }
+        private val activePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = ACCENT
+            style = Paint.Style.STROKE
+            strokeWidth = dp(11).toFloat()
+            strokeCap = Paint.Cap.ROUND
+        }
+        private var value = 0f
+        private var hasValue = false
+        private var unit = "km/h"
+        private val bounds = RectF()
+
+        fun update(newValue: Float?, newUnit: String) {
+            hasValue = newValue != null
+            value = (newValue ?: 0f).coerceIn(0f, 240f)
+            unit = newUnit.ifBlank { "km/h" }
+            contentDescription = if (hasValue) {
+                "Vehicle speed $value $unit"
+            } else {
+                "Vehicle speed unavailable"
+            }
+            invalidate()
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val radius = min(width * 0.41f, height * 0.39f)
+            val centerX = width / 2f
+            val centerY = height * 0.55f
+            bounds.set(centerX - radius, centerY - radius, centerX + radius, centerY + radius)
+            canvas.drawArc(bounds, 135f, 270f, false, trackPaint)
+            if (hasValue) canvas.drawArc(bounds, 135f, 270f * value / 240f, false, activePaint)
+
+            val tickPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = MUTED
+                strokeWidth = dp(2).toFloat()
+            }
+            for (index in 0..8) {
+                val angle = Math.toRadians((135 + index * 33.75).toDouble())
+                val inner = radius - dp(14)
+                val outer = radius - dp(5)
+                canvas.drawLine(
+                    centerX + cos(angle).toFloat() * inner,
+                    centerY + sin(angle).toFloat() * inner,
+                    centerX + cos(angle).toFloat() * outer,
+                    centerY + sin(angle).toFloat() * outer,
+                    tickPaint,
+                )
+            }
+            valuePaint.textSize = dp(32).toFloat()
+            canvas.drawText(
+                if (hasValue) value.toInt().toString() else "--",
+                centerX,
+                centerY + dp(36),
+                valuePaint,
+            )
+            canvas.drawText(unit, centerX, centerY + dp(54), unitPaint)
+        }
+    }
+
+    companion object {
+        private val BG = Color.rgb(11, 18, 32)
+        private val SURFACE = Color.rgb(22, 32, 49)
+        private val SURFACE_LIGHT = Color.rgb(40, 54, 74)
+        private val TEXT = Color.rgb(218, 228, 240)
+        private val MUTED = Color.rgb(140, 157, 179)
+        private val ACCENT = Color.rgb(42, 155, 232)
+        private val GREEN = Color.rgb(57, 204, 139)
+        private val AMBER = Color.rgb(255, 177, 66)
     }
 }
