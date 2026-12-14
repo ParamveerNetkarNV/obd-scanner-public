@@ -935,7 +935,7 @@ class MainActivity : Activity() {
             }
             dialog.getButton(AlertDialog.BUTTON_NEUTRAL).apply {
                 isEnabled = level > 1
-                text = if (level == 3) "PID details" else "Back"
+                setText(if (level == 3) "PID details" else "Back")
                 setOnClickListener {
                     if (level > 1) {
                         level--
@@ -945,7 +945,7 @@ class MainActivity : Activity() {
             }
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).apply {
                 visibility = if (level < 3) View.VISIBLE else View.GONE
-                text = if (level == 1) "PID details" else "Raw messages"
+                setText(if (level == 1) "PID details" else "Raw messages")
                 setOnClickListener {
                     if (level < 3) {
                         level++
