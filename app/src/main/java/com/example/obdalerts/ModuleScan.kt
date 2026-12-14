@@ -235,7 +235,7 @@ internal object ModuleScanDecoder {
                     "%02X".format(Locale.US, it)
                 }
                 val status = describeStatus(record[3], supportedStatusMask)
-                result.append("\nFault ${index + 1}: code 0x$code. ")
+                result.append("\nFault code 0x$code (entry ${index + 1}). ")
                 result.append(status)
                 result.append(
                     " The code's exact component meaning requires a matching " +
