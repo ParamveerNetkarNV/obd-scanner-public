@@ -528,7 +528,10 @@ class MainActivity : Activity() {
             ObdService.stop(this@MainActivity)
         }, weightedParams().apply { leftMargin = dp(8) })
         val thirdRow = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.HORIZONTAL }
-        thirdRow.addView(actionButton("Warning history") { showWarningHistory() }, weightedParams())
+        thirdRow.addView(actionButton("Capture CAN") { confirmCanCapture() }, weightedParams())
+        thirdRow.addView(actionButton("Warning history") { showWarningHistory() }, weightedParams().apply {
+            leftMargin = dp(8)
+        })
         addView(firstRow)
         addView(secondRow, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -1160,6 +1163,116 @@ class MainActivity : Activity() {
         scanProgressDialog = null
     }
 
+    private fun confirmCanCapture() {
+        val address = Prefs.adapter(this)
+        if (address == null || !hasPermissions()) {
+            connectionText.text = "Choose your adapter before capturing CAN"
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Capture raw CAN traffic")
+            .setMessage(
+                "Listen-only for up to 60 seconds on 29-bit CAN. Park safely, switch the ignition " +
+                    "on, and keep the engine off. Start the capture, wait a few seconds, then change " +
+                    "one door or window state at a time, waiting about five seconds between changes. " +
+                    "Note the order. No diagnostic data requests are sent. Body traffic may not be " +
+                    "exposed, and raw frames may contain vehicle-identifying information."
+            )
+            .setPositiveButton("Start capture") { _, _ -> startCanCapture(address) }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun startCanCapture(address: String) {
+        ObdState.scanning = true
+        connectionText.text = "Preparing CAN capture..."
+        showCanCaptureProgress()
+        Thread {
+            var elm: Elm327? = null
+            try {
+                ui.post { scanProgressDialog?.setMessage("Connecting to OBD adapter...") }
+                Thread.sleep(4000)
+                val adapter = getSystemService(BluetoothManager::class.java).adapter
+                    ?: error("Bluetooth adapter is unavailable")
+                val e = Elm327(adapter.getRemoteDevice(address))
+                e.connect()
+                elm = e
+
+                val dir = java.io.File(filesDir, "logs").apply { mkdirs() }
+                val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US)
+                    .format(java.util.Date())
+                val file = java.io.File(dir, "can-$stamp.txt")
+                val started = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss z", java.util.Locale.US)
+                    .format(java.util.Date())
+                val time = java.text.SimpleDateFormat("HH:mm:ss.SSS", java.util.Locale.US)
+                val frameCount = file.bufferedWriter().use { writer ->
+                    writer.appendLine("OBD Alerts - passive CAN capture")
+                    writer.appendLine("Capture started: $started")
+                    writer.appendLine("Protocol: ISO 15765-4 CAN, 29-bit identifiers, 500 kbit/s")
+                    writer.appendLine("Mode: ELM327 ATMA monitor; no diagnostic data requests sent")
+                    writer.appendLine("Raw frames may contain vehicle-identifying information")
+                    writer.appendLine()
+                    val count = e.monitorCan(
+                        CAN_CAPTURE_DURATION_MS,
+                        onFrame = { frame ->
+                            writer.append(time.format(java.util.Date()))
+                                .append(" | ")
+                                .appendLine(frame)
+                        },
+                        onProgress = { elapsed ->
+                            ui.post { updateCanCaptureProgress(elapsed) }
+                        },
+                    )
+                    writer.appendLine()
+                    writer.appendLine("CAN frames captured: $count")
+                    count
+                }
+
+                ui.post {
+                    dismissScanProgress()
+                    connectionText.text = if (frameCount == 0) {
+                        "Capture finished: no CAN frames received"
+                    } else {
+                        "Capture finished: $frameCount CAN frames"
+                    }
+                    shareFile(file, "text/plain")
+                }
+            } catch (ex: Exception) {
+                ui.post {
+                    dismissScanProgress()
+                    connectionText.text = "CAN capture error: ${ex.message ?: "unknown error"}"
+                }
+            } finally {
+                elm?.close()
+                ObdState.scanning = false
+                ui.post { dismissScanProgress() }
+            }
+        }.start()
+    }
+
+    private fun showCanCaptureProgress() {
+        scanProgressDialog?.dismiss()
+        scanProgressDialog = ProgressDialog(this).apply {
+            setTitle("Capturing CAN traffic")
+            setMessage("Connecting to OBD adapter...")
+            setProgressStyle(ProgressDialog.STYLE_HORIZONTAL)
+            max = (CAN_CAPTURE_DURATION_MS / 1_000L).toInt()
+            progress = 0
+            setProgressNumberFormat("%1d / %2d seconds")
+            setCancelable(false)
+            show()
+        }
+    }
+
+    private fun updateCanCaptureProgress(elapsedSeconds: Int) {
+        scanProgressDialog?.apply {
+            progress = elapsedSeconds.coerceIn(0, max)
+            setMessage("Listening only; change one door or window at a time")
+        }
+        connectionText.text = "Capturing CAN traffic: $elapsedSeconds seconds"
+    }
+
     private fun neededPermissions(): Array<String> {
         val list = mutableListOf<String>()
         if (Build.VERSION.SDK_INT >= 31) list += Manifest.permission.BLUETOOTH_CONNECT
@@ -1384,5 +1497,6 @@ class MainActivity : Activity() {
         private val ACCENT = Color.rgb(42, 155, 232)
         private val GREEN = Color.rgb(57, 204, 139)
         private val AMBER = Color.rgb(255, 177, 66)
+        private const val CAN_CAPTURE_DURATION_MS = 60_000L
     }
 }

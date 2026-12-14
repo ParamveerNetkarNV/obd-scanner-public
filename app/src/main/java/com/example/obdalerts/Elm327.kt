@@ -110,6 +110,113 @@ class Elm327(private val device: BluetoothDevice) {
         return codes.distinct()
     }
 
+    /** Captures raw 29-bit CAN monitor output without sending diagnostic requests. */
+    @Synchronized
+    fun monitorCan(
+        durationMillis: Long,
+        onFrame: (String) -> Unit,
+        onProgress: (Int) -> Unit,
+    ): Int {
+        require(durationMillis in 1L..MAX_MONITOR_DURATION_MS)
+        val out = output ?: error("Not connected")
+        val inp = input ?: error("Not connected")
+
+        listOf("ATE0", "ATL1", "ATS1", "ATH1", "ATSP7").forEach { send(it) }
+
+        val line = StringBuilder()
+        var frames = 0
+        var promptReceived = false
+        var monitorActive = false
+
+        fun consumeByte(value: Int) {
+            when (val character = (value and 0xFF).toChar()) {
+                '>' -> promptReceived = true
+                '\r', '\n' -> {
+                    val frame = line.toString().trim()
+                    line.setLength(0)
+                    if (frame == "?") error("Adapter does not support ATMA monitor mode")
+                    if (frame.isNotEmpty()) {
+                        onFrame(frame)
+                        frames++
+                    }
+                }
+                else -> {
+                    if (line.length >= MAX_MONITOR_LINE_LENGTH) {
+                        error("Adapter returned an overlong CAN monitor line")
+                    }
+                    line.append(character)
+                }
+            }
+        }
+
+        fun flushLine() {
+            val frame = line.toString().trim()
+            line.setLength(0)
+            if (frame == "?") error("Adapter does not support ATMA monitor mode")
+            if (frame.isNotEmpty()) {
+                onFrame(frame)
+                frames++
+            }
+        }
+
+        try {
+            out.write("ATMA\r".toByteArray())
+            out.flush()
+            monitorActive = true
+
+            val startedAt = System.nanoTime()
+            val durationNanos = durationMillis * NANOS_PER_MILLI
+            var lastProgress = -1
+            while (!promptReceived) {
+                val elapsedMillis = (System.nanoTime() - startedAt) / NANOS_PER_MILLI
+                if (elapsedMillis >= durationNanos) break
+                val elapsedSeconds = (elapsedMillis / 1_000_000L).toInt()
+                if (elapsedSeconds != lastProgress) {
+                    lastProgress = elapsedSeconds
+                    onProgress(elapsedSeconds)
+                }
+
+                if (inp.available() == 0) {
+                    Thread.sleep(MONITOR_POLL_MS)
+                } else {
+                    val value = inp.read()
+                    if (value == -1) error("Connection closed during CAN capture")
+                    consumeByte(value)
+                }
+            }
+
+            flushLine()
+            if (promptReceived) {
+                error("Adapter exited ATMA monitor mode before the capture completed")
+            }
+
+            out.write("\r".toByteArray())
+            out.flush()
+            monitorActive = false
+
+            val stopDeadline = System.nanoTime() + STOP_TIMEOUT_NANOS
+            while (!promptReceived && System.nanoTime() < stopDeadline) {
+                if (inp.available() == 0) {
+                    Thread.sleep(MONITOR_POLL_MS)
+                } else {
+                    val value = inp.read()
+                    if (value == -1) error("Connection closed while stopping CAN capture")
+                    consumeByte(value)
+                }
+            }
+            flushLine()
+            if (!promptReceived) error("Adapter did not stop ATMA monitor mode")
+
+            onProgress((durationMillis / 1_000L).toInt())
+            return frames
+        } finally {
+            if (monitorActive) {
+                out.write("\r".toByteArray())
+                out.flush()
+            }
+        }
+    }
+
     private fun decodeDtc(hex4: String): String {
         val v = hex4.toInt(16)
         val letter = when (v shr 14) {
@@ -125,6 +232,11 @@ class Elm327(private val device: BluetoothDevice) {
 
     companion object {
         val SPP_UUID: UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
+        private const val MAX_MONITOR_DURATION_MS = 60_000L
+        private const val MAX_MONITOR_LINE_LENGTH = 512
+        private const val MONITOR_POLL_MS = 10L
+        private const val NANOS_PER_MILLI = 1_000_000L
+        private const val STOP_TIMEOUT_NANOS = 2_000_000_000L
     }
 }
 

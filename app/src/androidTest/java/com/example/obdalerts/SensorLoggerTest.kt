@@ -16,7 +16,7 @@ import org.junit.runner.RunWith
 class SensorLoggerTest {
 
     @Test
-    fun todayFilesIncludesAllCurrentLogTypesButNotOlderScans() {
+    fun todayFilesIncludesCurrentLogTypesButNotOlderReports() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val directory = File(context.cacheDir, "sensor-logger-${System.nanoTime()}")
         val logger = SensorLogger(directory)
@@ -26,13 +26,16 @@ class SensorLoggerTest {
             logger.todayFile().writeText("sensor data")
             logger.todayWarningsFile().writeText("warning event")
             File(directory, "scan-$today-120000.txt").writeText("module scan")
+            File(directory, "can-$today-121000.txt").writeText("raw CAN capture")
             File(directory, "scan-20000101-120000.txt").writeText("old module scan")
+            File(directory, "can-20000101-121000.txt").writeText("old CAN capture")
 
             assertEquals(
                 listOf(
                     logger.todayFile().name,
                     logger.todayWarningsFile().name,
                     "scan-$today-120000.txt",
+                    "can-$today-121000.txt",
                 ),
                 logger.todayFiles().map { it.name },
             )

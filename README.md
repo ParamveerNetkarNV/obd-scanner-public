@@ -83,6 +83,10 @@ replies per PID) and resets on reconnection; it is not written to disk.
 The live sweep shows completed PID reads and readings returned by the ECU.
 The read-only module scan shows progress across its 512 diagnostic addresses;
 this is address progress, not an estimate of remaining time.
+The optional passive CAN capture listens for up to 60 seconds on the 29-bit
+500 kbit/s protocol and shares timestamped raw frames; it sends no diagnostic
+data requests. Body-network traffic may not be routed to the OBD connector, and
+the capture alone does not identify Honda-specific signals.
 The exported scan report explains each responding address, decodes readable
 module part numbers and VINs, and describes stored-fault status flags in plain
 language. Original ECU replies are retained next to their explanations so
@@ -95,9 +99,9 @@ Sensor snapshots are saved every few seconds to a daily CSV. Warning events
 such as low control-module voltage are recorded immediately when they first
 appear, even between snapshots. Module scans are saved as separate reports.
 **Share today's logs** shares the available sensor CSV, warning log, and module
-scan reports from today together. Open **Warning history** to review the last
-30 days or share today's warning log. Logs stay in the app's private storage
-and are pruned after 30 days.
+scan reports and passive CAN captures from today together. Open **Warning
+history** to review the last 30 days or share today's warning log. Logs stay in
+the app's private storage and are pruned after 30 days.
 
 ## Test on a physical Android phone
 
