@@ -159,7 +159,7 @@ class MainActivityTest {
     }
 
     @Test
-    fun tappingVoltageGraphShowsItsPidAndFormula() {
+    fun tappingVoltageReadingShowsItsPidAndFormula() {
         val exchange = ObdExchange(
             pid = 0x42,
             request = "0142",
@@ -173,7 +173,7 @@ class MainActivityTest {
         )
 
         ActivityScenario.launch(MainActivity::class.java).use {
-            onView(withContentDescription("Voltage history chart, 1 sample"))
+            onView(withContentDescription("Control module voltage 12.9 V"))
                 .perform(scrollTo(), click())
             onView(withText("PID details")).perform(click())
             onView(withText(containsString("PID: 0x42 (66)"))).check(matches(isDisplayed()))

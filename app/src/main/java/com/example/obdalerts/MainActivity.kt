@@ -128,7 +128,9 @@ class MainActivity : Activity() {
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 1f,
             ))
-            voltageValue = label("-- V", 20f, Color.WHITE, true)
+            voltageValue = label("-- V", 20f, Color.WHITE, true).apply {
+                setOnClickListener { showSensorDetails(0x42) }
+            }
             addView(voltageValue)
         }
         addView(heading)
