@@ -23,6 +23,8 @@ jobs:
           arch: x86_64
           profile: pixel_2
           script: gradle connectedDebugAndroidTest --no-daemon
+        env:
+          ANDROID_I_WANT_MY_TCG: "yes"
       - uses: actions/upload-artifact@v4
         with:
           name: OBDAlerts-debug-apk
