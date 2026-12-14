@@ -15,7 +15,12 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: 8.9
-      - run: gradle assembleDebug testDebugUnitTest --no-daemon
+      - run: gradle assembleDebug assembleDebugAndroidTest testDebugUnitTest --no-daemon
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
       - uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 34
@@ -23,8 +28,6 @@ jobs:
           arch: x86_64
           profile: pixel_2
           script: gradle connectedDebugAndroidTest --no-daemon
-        env:
-          ANDROID_I_WANT_MY_TCG: "yes"
       - uses: actions/upload-artifact@v4
         with:
           name: OBDAlerts-debug-apk
