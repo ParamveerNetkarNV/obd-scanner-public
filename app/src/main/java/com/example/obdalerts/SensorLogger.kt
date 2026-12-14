@@ -14,12 +14,19 @@ import java.util.concurrent.TimeUnit
  * Writes are throttled (every few seconds, not every poll) and buffered,
  * so logging adds very little load to the phone.
  */
-class SensorLogger(context: Context) {
+class SensorLogger(private val dir: File) {
 
-    private val dir = File(context.filesDir, "logs").apply { mkdirs() }
+    constructor(context: Context) : this(File(context.filesDir, "logs"))
+
+    init {
+        dir.mkdirs()
+    }
+
     private var writer: BufferedWriter? = null
     private var currentDay: String? = null
     private var lastWrite = 0L
+    private var alertDay: String? = null
+    private val activeWarnings = mutableMapOf<String, String>()
 
     private fun day(): String = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
     private fun stamp(): String = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
@@ -27,8 +34,11 @@ class SensorLogger(context: Context) {
     /** Writes the rows at most once per [intervalMs]. */
     @Synchronized
     fun maybeLog(rows: List<Row>, intervalMs: Long = 5_000L) {
+        if (rows.isEmpty()) return
+        logNewWarnings(rows)
+
         val now = System.currentTimeMillis()
-        if (rows.isEmpty() || now - lastWrite < intervalMs) return
+        if (now - lastWrite < intervalMs) return
         lastWrite = now
 
         val today = day()
@@ -49,6 +59,42 @@ class SensorLogger(context: Context) {
         }
         w.flush()
     }
+
+    /** Returns recent warning events, newest first. */
+    @Synchronized
+    fun recentWarnings(days: Int = 30): List<String> =
+        dir.listFiles()
+            ?.filter { it.name.startsWith("alerts-") && it.extension == "log" }
+            ?.sortedByDescending { it.name }
+            ?.take(days)
+            ?.flatMap { it.readLines().asReversed() }
+            .orEmpty()
+
+    /** Today's warning event log, if it has been created. */
+    fun todayWarningsFile(): File = File(dir, "alerts-${day()}.log")
+
+    private fun logNewWarnings(rows: List<Row>) {
+        val today = day()
+        if (today != alertDay) {
+            activeWarnings.clear()
+            alertDay = today
+        }
+
+        val warnings = rows.filter { it.warning }.associateBy { warningKey(it) }
+        val newlyActive = warnings.filterKeys { it !in activeWarnings }
+        if (newlyActive.isNotEmpty()) {
+            FileWriter(todayWarningsFile(), true).use { out ->
+                newlyActive.values.forEach { row ->
+                    out.write("${stamp()} | WARNING | ${row.name} | ${row.value}\n")
+                }
+            }
+        }
+        activeWarnings.keys.retainAll(warnings.keys)
+        warnings.forEach { (key, row) -> activeWarnings[key] = row.value }
+    }
+
+    private fun warningKey(row: Row): String =
+        if (row.name == "Stored fault code") "${row.name}:${row.value}" else row.name
 
     /** Closes the open file. Call when disconnecting. */
     @Synchronized

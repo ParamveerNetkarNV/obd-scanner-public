@@ -305,8 +305,14 @@ class MainActivity : Activity() {
         secondRow.addView(actionButton("Stop auto-connect") {
             ObdService.stop(this@MainActivity)
         }, weightedParams().apply { leftMargin = dp(8) })
+        val thirdRow = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.HORIZONTAL }
+        thirdRow.addView(actionButton("Warning history") { showWarningHistory() }, weightedParams())
         addView(firstRow)
         addView(secondRow, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+        ).apply { topMargin = dp(8) })
+        addView(thirdRow, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT,
         ).apply { topMargin = dp(8) })
@@ -508,6 +514,30 @@ class MainActivity : Activity() {
             return
         }
         shareFile(file, "text/csv")
+    }
+
+    private fun showWarningHistory() {
+        val logger = SensorLogger(this)
+        val events = logger.recentWarnings()
+        val history = TextView(this).apply {
+            text = events.joinToString("\n").ifEmpty { "No warning events recorded yet." }
+            textSize = 14f
+            setTextColor(TEXT)
+            typeface = Typeface.MONOSPACE
+            setPadding(dp(18), dp(12), dp(18), dp(12))
+        }
+        val content = ScrollView(this).apply { addView(history) }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Warning history · last 30 days")
+            .setView(content)
+            .setPositiveButton("Close", null)
+        val todayFile = logger.todayWarningsFile()
+        if (todayFile.exists()) {
+            dialog.setNeutralButton("Share today's alerts") { _, _ ->
+                shareFile(todayFile, "text/plain")
+            }
+        }
+        dialog.show()
     }
 
     private fun shareFile(file: java.io.File, mime: String) {

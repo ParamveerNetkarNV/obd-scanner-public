@@ -62,6 +62,14 @@ Vehicles differ in which PIDs they support; unmapped standard PIDs are shown as
 raw bytes, and manufacturer-specific data or live ABS/airbag module sensors
 require vehicle-specific diagnostic support.
 
+## Logs and warning history
+
+Sensor snapshots are saved every few seconds to a daily CSV. Warning events
+such as low control-module voltage are recorded immediately when they first
+appear, even between snapshots. Open **Warning history** in the app to review
+the last 30 days or share today's warning log. Logs stay in the app's private
+storage and are pruned after 30 days.
+
 ## Test on a physical Android phone
 
 1. Enable Developer options and USB debugging on the phone.
