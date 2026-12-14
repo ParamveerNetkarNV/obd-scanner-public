@@ -113,17 +113,19 @@ class SensorLogger(private val dir: File) {
     /** Today's log file (may not exist yet). */
     fun todayFile(): File = File(dir, "obd-${day()}.csv")
 
-    /** Existing sensor, warning, and module-scan logs created today. */
+    /** Existing sensor, warning, module-scan, and passive-capture logs created today. */
     fun todayFiles(): List<File> {
         val files = mutableListOf<File>()
         listOf(todayFile(), todayWarningsFile())
             .filterTo(files) { it.isFile }
 
-        val scanPrefix = "scan-${day().replace("-", "")}-"
-        dir.listFiles()
-            ?.filter { it.isFile && it.name.startsWith(scanPrefix) && it.extension == "txt" }
-            ?.sortedByDescending { it.name }
-            ?.let(files::addAll)
+        val todayCompact = day().replace("-", "")
+        listOf("scan-$todayCompact-", "can-$todayCompact-").forEach { prefix ->
+            dir.listFiles()
+                ?.filter { it.isFile && it.name.startsWith(prefix) && it.extension == "txt" }
+                ?.sortedByDescending { it.name }
+                ?.let(files::addAll)
+        }
 
         return files
     }
