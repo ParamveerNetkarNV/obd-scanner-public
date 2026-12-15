@@ -81,9 +81,13 @@ replies per PID) and resets on reconnection; it is not written to disk.
 The live sweep shows completed PID reads and readings returned by the ECU.
 The read-only module scan shows progress across its 512 diagnostic addresses;
 this is address progress, not an estimate of remaining time.
-The optional passive CAN capture listens for up to 60 seconds on the 29-bit
+The optional passive CAN capture listens for up to 10 seconds on the 29-bit
 500 kbit/s protocol and shares timestamped raw frames; it sends no diagnostic
-data requests. Body-network traffic may not be routed to the OBD connector, and
+data requests. The screen shows elapsed time and received-frame counts, keeps
+the last sensor readings visible, and pauses live PID polling while the adapter
+is in passive monitor mode. Key live sensors (RPM, coolant, and pedal position)
+are polled first; other PIDs are read in small batches to keep those gauges
+responsive. Body-network traffic may not be routed to the OBD connector, and
 the capture alone does not identify Honda-specific signals.
 
 ## Guided signal discovery

@@ -29,8 +29,10 @@ import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
 import androidx.core.content.FileProvider
 import java.util.ArrayDeque
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.cos
 import kotlin.math.min
 import kotlin.math.sin
@@ -73,6 +75,7 @@ class MainActivity : Activity() {
     private val voltageHistory = ArrayDeque<Float>()
     private val rpmHistory = ArrayDeque<Float>()
     private val pedalHistory = ArrayDeque<Float>()
+    private val lastTrendSampleAt = mutableMapOf<String, Long>()
     private val filterButtons = mutableListOf<Pair<TextView, Monitor.Mode>>()
     private val ui = Handler(Looper.getMainLooper())
     private var scanProgressDialog: ProgressDialog? = null
@@ -633,24 +636,35 @@ class MainActivity : Activity() {
             ObdState.status.startsWith("Connected", ignoreCase = true) ||
             ObdState.status.contains("readings", ignoreCase = true)
         val rpm = all.firstOrNull { it.name == "Engine RPM" }?.numericValue()
-        connectionText.text = when {
-            connected && rpm != null && rpm > 0f -> "ENGINE RUNNING"
-            connected && rpm != null -> "ENGINE OFF"
-            connected -> "ADAPTER CONNECTED"
-            ObdState.status == "Stopped" -> "Monitoring stopped"
-            else -> ObdState.status
+        connectionText.text = if (ObdState.scanning) {
+            "SCAN ACTIVE · LIVE POLLING PAUSED"
+        } else {
+            when {
+                connected && rpm != null && rpm > 0f -> "ENGINE RUNNING"
+                connected && rpm != null -> "ENGINE OFF"
+                connected -> "ADAPTER CONNECTED"
+                ObdState.status == "Stopped" -> "Monitoring stopped"
+                else -> ObdState.status
+            }
         }
         connectionDot.setTextColor(
-            if (connected && rpm != null && rpm > 0f) GREEN else if (connected) ACCENT else MUTED,
+            if (ObdState.scanning) ACCENT
+            else if (connected && rpm != null && rpm > 0f) GREEN
+            else if (connected) ACCENT
+            else MUTED,
         )
-        readingsCount.text = if (connected) {
+        readingsCount.text = if (ObdState.scanning) {
+            "Showing last readings · live updates resume when scan ends"
+        } else if (connected) {
             "${all.size} live readings available"
         } else {
             "Choose your paired adapter to start"
         }
         val sensorProgress = ObdState.sensorProgress
         val returnedSensors = all.count { it.name != "Stored fault code" }
+        sensorProgressBar.isIndeterminate = ObdState.scanning
         sensorProgressLabel.text = when {
+            ObdState.scanning -> "Sensor refresh paused while the adapter scans"
             !connected -> "Connect your paired adapter to begin"
             sensorProgress.total == 0 -> "ECU has not reported supported sensor PIDs"
             sensorProgress.completed >= sensorProgress.total ->
@@ -683,19 +697,25 @@ class MainActivity : Activity() {
         )
         val voltage = all.firstOrNull { it.name == "Control module voltage" }
         if (newSensorSample) {
-            voltage?.numericValue()?.let {
-                addSample(voltageHistory, it)
-            }
-            all.firstOrNull { it.name == "Engine RPM" }?.numericValue()?.let {
-                addSample(rpmHistory, it)
-            }
-            all.firstOrNull { it.name.startsWith("Pedal position sensor") }
-                ?.numericValue()?.let { addSample(pedalHistory, it) }
+            addFreshSample("voltage", voltage, voltageHistory, rowsVersion)
+            addFreshSample(
+                "rpm",
+                all.firstOrNull { it.name == "Engine RPM" },
+                rpmHistory,
+                rowsVersion,
+            )
+            addFreshSample(
+                "pedal",
+                all.firstOrNull { it.name.startsWith("Pedal position sensor") },
+                pedalHistory,
+                rowsVersion,
+            )
         }
         if (!connected) {
             voltageHistory.clear()
             rpmHistory.clear()
             pedalHistory.clear()
+            lastTrendSampleAt.clear()
         }
         voltageValue.text = voltage?.value ?: "-- V"
         voltageValue.contentDescription = if (voltage == null) {
@@ -725,13 +745,19 @@ class MainActivity : Activity() {
     private fun renderActiveAlerts(rows: List<Row>, connected: Boolean, warningTotal: Int) {
         activeAlertsContainer.removeAllViews()
         if (!connected) {
-            activeAlertSummary.text = "Connect the OBD adapter to check for alerts"
+            activeAlertSummary.text = if (ObdState.scanning) {
+                "Scan active · no previous live readings to display"
+            } else {
+                "Connect the OBD adapter to check for alerts"
+            }
             activeAlertSummary.setTextColor(MUTED)
             return
         }
         val warnings = rows.filter { it.warning }
         if (warnings.isEmpty()) {
-            activeAlertSummary.text = if (rows.isEmpty()) {
+            activeAlertSummary.text = if (ObdState.scanning) {
+                "Scan active · showing the last live alert check"
+            } else if (rows.isEmpty()) {
                 "Waiting for live ECU readings"
             } else {
                 "No active alerts in the latest ECU readings"
@@ -740,9 +766,12 @@ class MainActivity : Activity() {
             return
         }
 
-        activeAlertSummary.text =
+        activeAlertSummary.text = if (ObdState.scanning) {
+            "$warningTotal last-known ${if (warningTotal == 1) "alert" else "alerts"} · live polling paused"
+        } else {
             "$warningTotal active ${if (warningTotal == 1) "alert" else "alerts"} · review below"
-        activeAlertSummary.setTextColor(AMBER)
+        }
+        activeAlertSummary.setTextColor(if (ObdState.scanning) MUTED else AMBER)
         warnings.take(4).forEach { row ->
             val description = when {
                 row.name == "Stored fault code" ->
@@ -782,6 +811,19 @@ class MainActivity : Activity() {
     private fun addSample(history: ArrayDeque<Float>, value: Float) {
         history.addLast(value)
         while (history.size > 60) history.removeFirst()
+    }
+
+    private fun addFreshSample(
+        key: String,
+        row: Row?,
+        history: ArrayDeque<Float>,
+        fallbackVersion: Long,
+    ) {
+        val value = row?.numericValue() ?: return
+        val sampleAt = row.exchange?.capturedAtMillis ?: fallbackVersion
+        if (lastTrendSampleAt[key] == sampleAt) return
+        lastTrendSampleAt[key] = sampleAt
+        addSample(history, value)
     }
 
     private fun renderRows(rows: List<Row>) {
@@ -1124,18 +1166,23 @@ class MainActivity : Activity() {
 
     @SuppressLint("MissingPermission")
     private fun startScan(address: String) {
+        if (ObdState.scanning) return
         ObdState.scanning = true
+        ObdState.update(newStatus = "Module scan active; live sensor polling paused")
         connectionText.text = "Scanning modules..."
         showScanProgress()
         Thread {
             var elm: Elm327? = null
+            var adapterLockHeld = false
             try {
                 ui.post {
                     scanProgressDialog?.setMessage(
                         "Waiting for the live monitor to release the adapter..."
                     )
                 }
-                Thread.sleep(4000)
+                ObdState.adapterLock.lockInterruptibly()
+                adapterLockHeld = true
+                ui.post { scanProgressDialog?.setMessage("Connecting to OBD adapter...") }
                 val adapter = getSystemService(BluetoothManager::class.java).adapter
                 val e = Elm327(adapter.getRemoteDevice(address))
                 e.connect()
@@ -1161,7 +1208,9 @@ class MainActivity : Activity() {
                 }
             } finally {
                 elm?.close()
+                if (adapterLockHeld) ObdState.adapterLock.unlock()
                 ObdState.scanning = false
+                ObdState.update(newStatus = "Module scan finished; resuming live reads")
                 ui.post { dismissScanProgress() }
             }
         }.start()
@@ -1197,6 +1246,10 @@ class MainActivity : Activity() {
 
     private fun confirmCanCapture() {
         val address = Prefs.adapter(this)
+        if (ObdState.scanning) {
+            connectionText.text = "Another vehicle scan is already running"
+            return
+        }
         if (address == null || !hasPermissions()) {
             connectionText.text = "Choose your adapter before capturing CAN"
             return
@@ -1204,10 +1257,11 @@ class MainActivity : Activity() {
         AlertDialog.Builder(this)
             .setTitle("Capture raw CAN traffic")
             .setMessage(
-                "Listen-only for up to 60 seconds on 29-bit CAN. Park safely, switch the ignition " +
+                "Listen-only for up to 10 seconds on 29-bit CAN. Park safely, switch the ignition " +
                     "on, and keep the engine off. Start the capture, wait a few seconds, then change " +
                     "one door or window state at a time, waiting about five seconds between changes. " +
-                    "Note the order. No diagnostic data requests are sent. Body traffic may not be " +
+                    "The live PID display pauses during capture and resumes afterward. " +
+                    "No diagnostic data requests are sent. Body traffic may not be " +
                     "exposed, and raw frames may contain vehicle-identifying information."
             )
             .setPositiveButton("Start capture") { _, _ -> startCanCapture(address) }
@@ -1217,7 +1271,9 @@ class MainActivity : Activity() {
 
     @SuppressLint("MissingPermission")
     private fun startCanCapture(address: String) {
+        if (ObdState.scanning) return
         ObdState.scanning = true
+        ObdState.update(newStatus = "CAN capture active; live sensor polling paused")
         connectionText.text = "Preparing CAN capture..."
         showCanCaptureProgress(CAN_CAPTURE_DURATION_MS)
         Thread {
@@ -1229,23 +1285,42 @@ class MainActivity : Activity() {
                 val started = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss z", java.util.Locale.US)
                     .format(java.util.Date())
                 val time = java.text.SimpleDateFormat("HH:mm:ss.SSS", java.util.Locale.US)
+                val frameCounter = AtomicInteger()
                 val frameCount = file.bufferedWriter().use { writer ->
                     writer.appendLine("OBD Alerts - passive CAN capture")
                     writer.appendLine("Capture started: $started")
                     writer.appendLine("Protocol: ISO 15765-4 CAN, 29-bit identifiers, 500 kbit/s")
                     writer.appendLine("Mode: ELM327 ATMA monitor; no diagnostic data requests sent")
+                    writer.appendLine("Maximum listen time: 10 seconds")
                     writer.appendLine("Raw frames may contain vehicle-identifying information")
                     writer.appendLine()
                     val result = captureCanFrames(
                         address,
                         CAN_CAPTURE_DURATION_MS,
                         onFrame = { frame ->
+                            val count = frameCounter.incrementAndGet()
                             writer.append(time.format(java.util.Date()))
                                 .append(" | ")
                                 .appendLine(frame)
+                            if (count == 1 || count % 50 == 0) {
+                                ui.post {
+                                    updateCanCaptureProgress(
+                                        scanProgressDialog?.progress ?: 0,
+                                        count,
+                                    )
+                                }
+                            }
                         },
                         onProgress = { elapsed ->
-                            ui.post { updateCanCaptureProgress(elapsed) }
+                            ui.post {
+                                updateCanCaptureProgress(elapsed, frameCounter.get())
+                            }
+                        },
+                        onStatus = { status ->
+                            ui.post {
+                                scanProgressDialog?.setMessage(status)
+                                connectionText.text = status
+                            }
                         },
                     )
                     writer.appendLine()
@@ -1255,20 +1330,28 @@ class MainActivity : Activity() {
 
                 ui.post {
                     dismissScanProgress()
-                    connectionText.text = if (frameCount == 0) {
-                        "Capture finished: no CAN frames received"
+                    val resultMessage = if (frameCount == 0) {
+                        "No frames in 10 seconds; adapter or vehicle gateway may hide CAN traffic"
                     } else {
                         "Capture finished: $frameCount CAN frames"
                     }
+                    connectionText.text = resultMessage
+                    Toast.makeText(this, resultMessage, Toast.LENGTH_LONG).show()
                     shareFile(file, "text/plain")
                 }
             } catch (ex: Exception) {
                 ui.post {
                     dismissScanProgress()
                     connectionText.text = "CAN capture error: ${ex.message ?: "unknown error"}"
+                    Toast.makeText(
+                        this,
+                        "CAN capture failed: ${ex.message ?: "unknown error"}",
+                        Toast.LENGTH_LONG,
+                    ).show()
                 }
             } finally {
                 ObdState.scanning = false
+                ObdState.update(newStatus = "CAN capture finished; resuming live reads")
                 ui.post { dismissScanProgress() }
             }
         }.start()
@@ -1285,21 +1368,25 @@ class MainActivity : Activity() {
         onStatus: (String) -> Unit = {},
         monitorCan: Boolean = true,
         allowUnsupportedMonitor: Boolean = false,
+        shouldStop: () -> Boolean = { false },
     ): CanCaptureResult {
-        onStatus("Waiting for the live monitor to release the adapter...")
-        Thread.sleep(4000)
-        val adapter = getSystemService(BluetoothManager::class.java).adapter
-            ?: error("Bluetooth adapter is unavailable")
-        val elm = Elm327(adapter.getRemoteDevice(address))
+        onStatus("Waiting for live PID polling to pause...")
+        ObdState.adapterLock.lockInterruptibly()
+        var elm: Elm327? = null
         try {
+            val adapter = getSystemService(BluetoothManager::class.java).adapter
+                ?: error("Bluetooth adapter is unavailable")
+            val connection = Elm327(adapter.getRemoteDevice(address))
+            elm = connection
             onStatus("Connecting to OBD adapter...")
-            elm.connect()
+            connection.connect()
             if (readStandardPids) {
                 onStatus("Reading advertised standard PIDs (read-only)...")
-                val pids = elm.readSupportedPids()
+                val pids = connection.readSupportedPids()
                 val snapshot = linkedMapOf<Int, List<Int>>()
-                pids.forEach { pid ->
-                    val exchange = elm.readPidExchange(pid) ?: return@forEach
+                pids.forEachIndexed { index, pid ->
+                    onStatus("Reading standard PIDs ${index + 1}/${pids.size}...")
+                    val exchange = connection.readPidExchange(pid) ?: return@forEachIndexed
                     snapshot[pid] = exchange.dataBytes
                 }
                 onPidSnapshot(snapshot)
@@ -1308,16 +1395,19 @@ class MainActivity : Activity() {
                 onStatus("Adapter cannot passively monitor CAN; using standard PID readings only...")
                 return CanCaptureResult(0, monitorUnavailable = true)
             }
-            if (readStandardPids) onStatus("Listening to CAN traffic...")
+            onStatus("Listening passively for CAN frames; received frame count will update live")
             return try {
-                CanCaptureResult(elm.monitorCan(durationMillis, onFrame, onProgress))
+                CanCaptureResult(
+                    connection.monitorCan(durationMillis, onFrame, onProgress, shouldStop),
+                )
             } catch (ex: CanMonitorUnsupportedException) {
                 if (!allowUnsupportedMonitor) throw ex
                 onStatus("Adapter cannot passively monitor CAN; using standard PID readings only...")
                 CanCaptureResult(0, monitorUnavailable = true)
             }
         } finally {
-            elm.close()
+            elm?.close()
+            ObdState.adapterLock.unlock()
         }
     }
 
@@ -1340,16 +1430,33 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun updateCanCaptureProgress(elapsedSeconds: Int) {
+    private fun updateCanCaptureProgress(elapsedSeconds: Int, frameCount: Int = 0) {
         scanProgressDialog?.apply {
             progress = elapsedSeconds.coerceIn(0, max)
-            setMessage("CAN monitor active; no requests are sent during this phase")
         }
-        connectionText.text = "$captureProgressLabel: $elapsedSeconds seconds"
+        updateCanCaptureFrameCount(frameCount)
+    }
+
+    private fun updateCanCaptureFrameCount(frameCount: Int) {
+        scanProgressDialog?.setMessage(
+            if (frameCount == 0) {
+                "Listening · no CAN frames received yet"
+            } else {
+                "Listening · $frameCount CAN frames received"
+            },
+        )
+        val total = scanProgressDialog?.max ?: 0
+        val elapsedSeconds = scanProgressDialog?.progress ?: 0
+        connectionText.text =
+            "$captureProgressLabel: ${elapsedSeconds.coerceAtMost(total)}/$total sec · $frameCount frames"
     }
 
     private fun chooseDiscoveryTarget() {
         val address = Prefs.adapter(this)
+        if (ObdState.scanning) {
+            connectionText.text = "Another vehicle scan is already running"
+            return
+        }
         if (address == null || !hasPermissions()) {
             connectionText.text = "Choose your adapter before discovering signals"
             return
@@ -1489,7 +1596,9 @@ class MainActivity : Activity() {
     }
 
     private fun captureDiscoveryPhase(session: DiscoverySession, state: String) {
+        if (ObdState.scanning) return
         ObdState.scanning = true
+        ObdState.update(newStatus = "Signal discovery active; live sensor polling paused")
         connectionText.text = "Preparing $state capture..."
         showCanCaptureProgress(
             CAN_DISCOVERY_PHASE_MS,
@@ -1503,9 +1612,16 @@ class MainActivity : Activity() {
                 val count = captureCanFrames(
                     session.address,
                     CAN_DISCOVERY_PHASE_MS,
-                    onFrame = { frame -> frames.add(frame) },
+                    onFrame = { frame ->
+                        frames.add(frame)
+                        if (frames.size == 1 || frames.size % 50 == 0) {
+                            val frameCount = frames.size
+                            ui.post { updateCanCaptureFrameCount(frameCount) }
+                        }
+                    },
                     onProgress = { elapsed ->
-                        ui.post { updateCanCaptureProgress(elapsed) }
+                        val frameCount = frames.size
+                        ui.post { updateCanCaptureProgress(elapsed, frameCount) }
                     },
                     readStandardPids = true,
                     onPidSnapshot = { standardPids = it },
@@ -1558,6 +1674,7 @@ class MainActivity : Activity() {
                 }
             } finally {
                 ObdState.scanning = false
+                ObdState.update(newStatus = "Signal discovery phase finished; resuming live reads")
                 ui.post { dismissScanProgress() }
             }
         }.start()
@@ -1873,7 +1990,7 @@ class MainActivity : Activity() {
         private val ACCENT = Color.rgb(42, 155, 232)
         private val GREEN = Color.rgb(57, 204, 139)
         private val AMBER = Color.rgb(255, 177, 66)
-        private const val CAN_CAPTURE_DURATION_MS = 60_000L
+        private const val CAN_CAPTURE_DURATION_MS = 10_000L
         private const val CAN_DISCOVERY_PHASE_MS = 6_000L
     }
 }

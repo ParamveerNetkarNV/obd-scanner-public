@@ -2,6 +2,7 @@ package com.example.obdalerts
 
 import android.content.Context
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.locks.ReentrantLock
 
 data class SensorProgress(val completed: Int, val total: Int)
 
@@ -12,8 +13,9 @@ object ObdState {
     @Volatile var status: String = "Not connected"
     @Volatile var sensorProgress = SensorProgress(0, 0)
     @Volatile var sensorHistory: Map<Int, List<ObdExchange>> = emptyMap()
-    /** True while the module scan has the adapter; the background service steps aside. */
+    /** True while a diagnostic scan owns the adapter; live polling pauses briefly. */
     @Volatile var scanning: Boolean = false
+    val adapterLock = ReentrantLock(true)
     private val listeners = CopyOnWriteArrayList<() -> Unit>()
     private val historyLock = Any()
 
@@ -21,12 +23,13 @@ object ObdState {
         newStatus: String? = null,
         newRows: List<Row>? = null,
         newSensorProgress: SensorProgress? = null,
+        newSensorSamples: List<Row>? = null,
     ) {
         newStatus?.let { status = it }
         newRows?.let {
             rows = it
             rowsVersion++
-            recordSensorExchanges(it)
+            recordSensorExchanges(newSensorSamples ?: it)
         }
         newSensorProgress?.let { sensorProgress = it }
         listeners.forEach { it() }
@@ -44,8 +47,10 @@ object ObdState {
             val updated = sensorHistory.toMutableMap()
             newRows.forEach { row ->
                 val exchange = row.exchange ?: return@forEach
-                val history = (updated[exchange.pid].orEmpty() + exchange).takeLast(MAX_HISTORY_PER_PID)
-                updated[exchange.pid] = history
+                val history = updated[exchange.pid].orEmpty()
+                if (history.lastOrNull()?.capturedAtMillis != exchange.capturedAtMillis) {
+                    updated[exchange.pid] = (history + exchange).takeLast(MAX_HISTORY_PER_PID)
+                }
             }
             sensorHistory = updated
         }

@@ -90,9 +90,9 @@ class ObdService : Service() {
     @SuppressLint("MissingPermission")
     private fun loop() {
         val logger = SensorLogger(this)
-        while (running) {
+        serviceLoop@ while (running) {
             if (ObdState.scanning) {
-                sleep(2_000)
+                sleep(250)
                 continue
             }
             val address = Prefs.adapter(this)
@@ -105,70 +105,176 @@ class ObdService : Service() {
                 sleep(10_000)
                 continue
             }
-            var elm: Elm327? = null
-            try {
+            val adapter = getSystemService(BluetoothManager::class.java).adapter
+            if (adapter == null || !adapter.isEnabled) {
                 ObdState.update(
-                    newStatus = "Waiting for car...",
-                    newRows = emptyList(),
+                    newStatus = "Bluetooth is off",
                     newSensorProgress = SensorProgress(0, 0),
                 )
-                val adapter = getSystemService(BluetoothManager::class.java).adapter
-                if (adapter == null || !adapter.isEnabled) {
-                    ObdState.update(
-                        newStatus = "Bluetooth is off",
-                        newSensorProgress = SensorProgress(0, 0),
-                    )
-                    sleep(15_000)
-                    continue
+                sleep(15_000)
+                continue
+            }
+            var elm: Elm327? = null
+            var adapterLockHeld = false
+            var resumeAfterScan = false
+            try {
+                ObdState.adapterLock.lockInterruptibly()
+                adapterLockHeld = true
+                if (ObdState.scanning) {
+                    resumeAfterScan = true
+                    continue@serviceLoop
                 }
+                ObdState.update(
+                    newStatus = "Waiting for car...",
+                    newSensorProgress = SensorProgress(0, 0),
+                )
                 val e = Elm327(adapter.getRemoteDevice(address))
-                e.connect()
+                e.connect { ObdState.scanning }
                 elm = e
+                if (ObdState.scanning) {
+                    resumeAfterScan = true
+                    continue@serviceLoop
+                }
                 ObdState.resetSensorSession()
-                val advertisedPids = e.readSupportedPids()
+                val advertisedPids = e.readSupportedPids { ObdState.scanning }
+                if (ObdState.scanning) {
+                    resumeAfterScan = true
+                    continue@serviceLoop
+                }
                 val supported = Monitor.pidsToRead(advertisedPids)
+                val priority = Monitor.priorityPidsFor(supported)
+                val background = supported.filterNot { it in priority }
                 ObdState.update(
                     newStatus = "Connected. ${advertisedPids.size} supported PIDs; " +
-                        "polling ${supported.size} readings including key live sensors."
+                        "polling key live sensors first, then ${supported.size} total readings."
                 )
 
+                val latestRows = linkedMapOf<Int, Row>().apply {
+                    ObdState.rows.filter { it.pid != null }.forEach { row ->
+                        put(row.pid!!, row)
+                    }
+                }
                 var tick = 0
+                var backgroundIndex = 0
                 var dtcs: List<String> = emptyList()
+
+                fun currentRows(): List<Row> =
+                    dtcs.map { Row("Stored fault code", it, true) } +
+                        latestRows.values.sortedBy { it.pid }
+
                 while (running && !ObdState.scanning) {
-                    if (tick % 10 == 0) dtcs = e.readDtcs()
+                    val refreshDtcs = tick % 10 == 0
                     tick++
-                    val progressStep = (supported.size / 20).coerceAtLeast(1)
-                    val rows = Monitor.rows(
-                        supported,
-                        { pid -> e.readPidExchange(pid) },
+                    val rpmRows = Monitor.rows(
+                        listOf(0x0C),
+                        { pid -> if (ObdState.scanning) null else e.readPidExchange(pid) },
                         dtcs,
-                    ) { completed, total ->
-                        if (completed % progressStep == 0 || completed == total) {
-                            ObdState.update(newSensorProgress = SensorProgress(completed, total))
+                    )
+                    rpmRows.filter { it.pid != null }.forEach { row ->
+                        latestRows[row.pid!!] = row
+                    }
+                    if (ObdState.scanning) break
+                    ObdState.update(
+                        newStatus = "Refreshing live engine data",
+                        newRows = currentRows(),
+                        newSensorProgress = SensorProgress(
+                            (1 + backgroundIndex).coerceAtMost(supported.size),
+                            supported.size,
+                        ),
+                        newSensorSamples = rpmRows,
+                    )
+                    if (refreshDtcs && !ObdState.scanning) dtcs = e.readDtcs()
+                    if (ObdState.scanning) break
+
+                    val priorityRows = Monitor.rows(
+                        priority.filterNot { it == 0x0C },
+                        { pid -> if (ObdState.scanning) null else e.readPidExchange(pid) },
+                        dtcs,
+                    )
+                    priorityRows.filter { it.pid != null }.forEach { row ->
+                        latestRows[row.pid!!] = row
+                    }
+                    if (ObdState.scanning) break
+                    if (background.isNotEmpty()) {
+                        val prioritySnapshot = currentRows()
+                        ObdState.update(
+                            newStatus = "${prioritySnapshot.size} readings; refreshing live sensors",
+                            newRows = prioritySnapshot,
+                            newSensorProgress = SensorProgress(
+                                (priority.size + backgroundIndex).coerceAtMost(supported.size),
+                                supported.size,
+                            ),
+                            newSensorSamples = priorityRows,
+                        )
+                    }
+
+                    val batchSize = minOf(BACKGROUND_PIDS_PER_TICK, background.size)
+                    val batch = List(batchSize) {
+                        background[backgroundIndex].also {
+                            backgroundIndex = (backgroundIndex + 1) % background.size
                         }
                     }
+                    val backgroundRows = Monitor.rows(
+                        batch,
+                        { pid -> if (ObdState.scanning) null else e.readPidExchange(pid) },
+                        dtcs,
+                    )
+                    backgroundRows.filter { it.pid != null }.forEach { row ->
+                        latestRows[row.pid!!] = row
+                    }
+                    if (ObdState.scanning) break
+
+                    val backgroundCompleted =
+                        if (background.isEmpty() || backgroundIndex == 0) {
+                            background.size
+                        } else {
+                            backgroundIndex
+                        }
+                    val rows = currentRows()
                     logger.maybeLog(rows)
                     ObdState.update(
                         newStatus = "${rows.size} readings, ${rows.count { it.warning }} warnings",
                         newRows = rows,
-                        newSensorProgress = SensorProgress(supported.size, supported.size),
+                        newSensorProgress = SensorProgress(
+                            (priority.size + backgroundCompleted).coerceAtMost(supported.size),
+                            supported.size,
+                        ),
+                        newSensorSamples = backgroundRows,
                     )
-                    sleep(500)
+                    sleep(POLL_INTERVAL_MS)
                 }
+                resumeAfterScan = running && ObdState.scanning
             } catch (ex: InterruptedException) {
                 break
             } catch (ex: Exception) {
                 // Car off, adapter out of range, or connection dropped: try again later.
-                ObdState.update(
-                    newStatus = "Waiting for car...",
-                    newRows = emptyList(),
-                    newSensorProgress = SensorProgress(0, 0),
-                )
+                if (ObdState.scanning) {
+                    resumeAfterScan = true
+                    ObdState.update(newStatus = "Scan active; retaining the last sensor readings")
+                } else {
+                    ObdState.update(
+                        newStatus = "Waiting for car...",
+                        newRows = emptyList(),
+                        newSensorProgress = SensorProgress(0, 0),
+                    )
+                }
             } finally {
                 elm?.close()
+                if (adapterLockHeld) ObdState.adapterLock.unlock()
+                if (running && ObdState.scanning) resumeAfterScan = true
                 logger.close()
             }
-            sleep(20_000)
+            if (resumeAfterScan) continue@serviceLoop
+            sleepBeforeReconnect(20_000)
+        }
+    }
+
+    private fun sleepBeforeReconnect(durationMillis: Long) {
+        val deadline = System.nanoTime() + durationMillis * 1_000_000L
+        while (running && !ObdState.scanning) {
+            val remainingMillis = (deadline - System.nanoTime()) / 1_000_000L
+            if (remainingMillis <= 0) return
+            sleep(minOf(remainingMillis, 250L))
         }
     }
 
@@ -182,6 +288,8 @@ class ObdService : Service() {
 
     companion object {
         const val ACTION_STOP = "com.example.obdalerts.STOP"
+        private const val BACKGROUND_PIDS_PER_TICK = 3
+        private const val POLL_INTERVAL_MS = 250L
 
         fun start(ctx: Context) {
             ContextCompat.startForegroundService(ctx, Intent(ctx, ObdService::class.java))

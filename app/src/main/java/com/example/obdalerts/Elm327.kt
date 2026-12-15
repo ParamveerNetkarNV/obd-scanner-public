@@ -24,14 +24,17 @@ class Elm327(private val device: BluetoothDevice) {
     private var output: OutputStream? = null
 
     @SuppressLint("MissingPermission")
-    fun connect() {
+    fun connect(shouldStop: () -> Boolean = { false }) {
         val s = device.createRfcommSocketToServiceRecord(SPP_UUID)
         s.connect()
         socket = s
         input = s.inputStream
         output = s.outputStream
         // Keep ECU response headers and byte spacing for the sensor diagnostic trace.
-        listOf("ATZ", "ATE0", "ATL0", "ATS1", "ATH1", "ATSP0").forEach { send(it) }
+        for (command in listOf("ATZ", "ATE0", "ATL0", "ATS1", "ATH1", "ATSP0")) {
+            if (shouldStop()) break
+            send(command)
+        }
     }
 
     fun close() {
@@ -52,7 +55,15 @@ class Elm327(private val device: BluetoothDevice) {
         out.write((cmd + "\r").toByteArray())
         out.flush()
         val sb = StringBuilder()
+        val deadline = System.nanoTime() + RESPONSE_TIMEOUT_NANOS
         while (true) {
+            if (inp.available() == 0) {
+                if (System.nanoTime() >= deadline) {
+                    error("Timed out waiting for adapter reply to '$cmd'")
+                }
+                Thread.sleep(MONITOR_POLL_MS)
+                continue
+            }
             val b = inp.read()
             if (b == -1) error("Connection closed")
             val c = (b and 0xFF).toChar()
@@ -66,10 +77,10 @@ class Elm327(private val device: BluetoothDevice) {
      * Asks the car which Mode 01 PIDs it supports. Each block of 32 PIDs has a
      * bitmap; the last bit says whether the next block (0x20 further on) exists.
      */
-    fun readSupportedPids(): List<Int> {
+    fun readSupportedPids(shouldStop: () -> Boolean = { false }): List<Int> {
         val found = mutableListOf<Int>()
         var base = 0x00
-        while (base <= 0xE0) {
+        while (base <= 0xE0 && !shouldStop()) {
             val data = ObdResponseParser.dataAfter(
                 send("01%02X".format(base)),
                 "41%02X".format(base),
@@ -119,6 +130,7 @@ class Elm327(private val device: BluetoothDevice) {
         durationMillis: Long,
         onFrame: (String) -> Unit,
         onProgress: (Int) -> Unit,
+        shouldStop: () -> Boolean = { false },
     ): Int {
         require(durationMillis in 1L..MAX_MONITOR_DURATION_MS)
         val out = output ?: error("Not connected")
@@ -170,7 +182,7 @@ class Elm327(private val device: BluetoothDevice) {
             val startedAt = System.nanoTime()
             val durationNanos = durationMillis * NANOS_PER_MILLI
             var lastProgress = -1
-            while (!promptReceived) {
+            while (!promptReceived && !shouldStop()) {
                 val elapsedMillis = (System.nanoTime() - startedAt) / NANOS_PER_MILLI
                 if (elapsedMillis >= durationNanos) break
                 val elapsedSeconds = (elapsedMillis / 1_000_000L).toInt()
@@ -210,7 +222,9 @@ class Elm327(private val device: BluetoothDevice) {
             flushLine()
             if (!promptReceived) error("Adapter did not stop ATMA monitor mode")
 
-            onProgress((durationMillis / 1_000L).toInt())
+            val elapsedSeconds =
+                ((System.nanoTime() - startedAt) / NANOS_PER_MILLI / 1_000L).toInt()
+            onProgress(elapsedSeconds.coerceAtMost((durationMillis / 1_000L).toInt()))
             return frames
         } finally {
             if (monitorActive) {
@@ -239,6 +253,7 @@ class Elm327(private val device: BluetoothDevice) {
         private const val MAX_MONITOR_LINE_LENGTH = 512
         private const val MONITOR_POLL_MS = 10L
         private const val NANOS_PER_MILLI = 1_000_000L
+        private const val RESPONSE_TIMEOUT_NANOS = 5_000_000_000L
         private const val STOP_TIMEOUT_NANOS = 2_000_000_000L
     }
 }

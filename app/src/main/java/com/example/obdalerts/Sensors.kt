@@ -165,6 +165,9 @@ object Monitor {
     fun pidsToRead(supported: List<Int>): List<Int> =
         (supported + priorityPids).distinct().sorted()
 
+    fun priorityPidsFor(supported: List<Int>): List<Int> =
+        priorityPids.filter { it in supported }
+
     fun rows(
         supported: List<Int>,
         read: (Int) -> ObdExchange?,

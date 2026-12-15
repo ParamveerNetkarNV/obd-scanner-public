@@ -23,6 +23,7 @@ class MainActivityTest {
 
     @Before
     fun clearVehicleState() {
+        ObdState.scanning = false
         ObdState.resetSensorSession()
         ObdState.update(
             newStatus = "Not connected",
@@ -33,6 +34,7 @@ class MainActivityTest {
 
     @After
     fun resetVehicleState() {
+        ObdState.scanning = false
         ObdState.resetSensorSession()
         ObdState.update(
             newStatus = "Not connected",
@@ -246,6 +248,27 @@ class MainActivityTest {
         val pids = Monitor.pidsToRead(listOf(0x0D))
 
         assertEquals(listOf(0x05, 0x0C, 0x0D, 0x49, 0x4A, 0x4B), pids)
+        assertEquals(
+            listOf(0x05, 0x0C, 0x49, 0x4A, 0x4B),
+            Monitor.priorityPidsFor(pids),
+        )
+    }
+
+    @Test
+    fun liveDashboardKeepsLastReadingsVisibleDuringScan() {
+        ObdState.scanning = true
+        ObdState.update(
+            newRows = listOf(Row("Engine RPM", "850.0 rpm", false, 0x0C)),
+        )
+
+        ActivityScenario.launch(MainActivity::class.java).use {
+            onView(withText("SCAN ACTIVE · LIVE POLLING PAUSED"))
+                .check(matches(isDisplayed()))
+            onView(withText("Showing last readings · live updates resume when scan ends"))
+                .perform(scrollTo())
+                .check(matches(isDisplayed()))
+            onView(withText("850.0 rpm")).perform(scrollTo()).check(matches(isDisplayed()))
+        }
     }
 
     @Test
@@ -267,5 +290,47 @@ class MainActivityTest {
         assertEquals(60, history.size)
         assertEquals(1L, history.first().capturedAtMillis)
         assertEquals(60L, history.last().capturedAtMillis)
+    }
+
+    @Test
+    fun repeatedDashboardSnapshotsDoNotDuplicateSensorSamples() {
+        val exchange = ObdExchange(
+            pid = 0x0C,
+            request = "010C",
+            rawResponse = "7E8 04 41 0C 00 00",
+            dataBytes = listOf(0, 0),
+            capturedAtMillis = 123L,
+        )
+        val row = Row("Engine RPM", "0.0 rpm", false, 0x0C, exchange)
+
+        ObdState.update(newRows = listOf(row))
+        ObdState.update(newRows = listOf(row))
+
+        assertEquals(1, ObdState.sensorHistory.getValue(0x0C).size)
+    }
+
+    @Test
+    fun retainedRowsAreNotAddedToHistoryAsNewSensorSamples() {
+        fun exchange(capturedAt: Long) = ObdExchange(
+            pid = 0x0C,
+            request = "010C",
+            rawResponse = "7E8 04 41 0C 00 00",
+            dataBytes = listOf(0, 0),
+            capturedAtMillis = capturedAt,
+        )
+        val retained = Row("Engine RPM", "800.0 rpm", false, 0x0C, exchange(10L))
+        val fresh = Row("Engine RPM", "850.0 rpm", false, 0x0C, exchange(20L))
+
+        ObdState.update(newRows = listOf(retained))
+        ObdState.resetSensorSession()
+        ObdState.update(
+            newRows = listOf(retained, fresh),
+            newSensorSamples = listOf(fresh),
+        )
+
+        assertEquals(
+            listOf(20L),
+            ObdState.sensorHistory.getValue(0x0C).map { it.capturedAtMillis },
+        )
     }
 }
