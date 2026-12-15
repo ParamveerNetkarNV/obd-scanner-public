@@ -107,28 +107,36 @@ class SensorLogger(private val dir: File) {
     /** Deletes daily log files older than [days]. */
     fun pruneOlderThan(days: Int = 30) {
         val cutoff = System.currentTimeMillis() - TimeUnit.DAYS.toMillis(days.toLong())
-        dir.listFiles()?.forEach { if (it.lastModified() < cutoff) it.delete() }
+        dir.listFiles()?.forEach {
+            if (it.name != CAN_SIGNAL_MAPPINGS_FILE && it.lastModified() < cutoff) it.delete()
+        }
     }
 
     /** Today's log file (may not exist yet). */
     fun todayFile(): File = File(dir, "obd-${day()}.csv")
 
-    /** Existing sensor, warning, module-scan, and passive-capture logs created today. */
+    /** Existing sensor, warning, scan, capture, discovery, and mapping files. */
     fun todayFiles(): List<File> {
         val files = mutableListOf<File>()
         listOf(todayFile(), todayWarningsFile())
             .filterTo(files) { it.isFile }
 
         val todayCompact = day().replace("-", "")
-        listOf("scan-$todayCompact-", "can-$todayCompact-").forEach { prefix ->
-            dir.listFiles()
-                ?.filter { it.isFile && it.name.startsWith(prefix) && it.extension == "txt" }
-                ?.sortedByDescending { it.name }
-                ?.let(files::addAll)
-        }
+        listOf("scan-$todayCompact-", "can-$todayCompact-", "discovery-$todayCompact-")
+            .forEach { prefix ->
+                dir.listFiles()
+                    ?.filter { it.isFile && it.name.startsWith(prefix) && it.extension == "txt" }
+                    ?.sortedByDescending { it.name }
+                    ?.let(files::addAll)
+            }
+        File(dir, CAN_SIGNAL_MAPPINGS_FILE).takeIf { it.isFile }?.let(files::add)
 
         return files
     }
 
     private fun csv(s: String): String = "\"" + s.replace("\"", "\"\"") + "\""
+
+    companion object {
+        const val CAN_SIGNAL_MAPPINGS_FILE = "can-signal-mappings.csv"
+    }
 }

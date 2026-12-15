@@ -7,6 +7,9 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.util.UUID
 
+class CanMonitorUnsupportedException :
+    IllegalStateException("Adapter does not support ATMA monitor mode")
+
 /**
  * Read-only ELM327 client over Bluetooth Classic (SPP).
  *
@@ -134,7 +137,7 @@ class Elm327(private val device: BluetoothDevice) {
                 '\r', '\n' -> {
                     val frame = line.toString().trim()
                     line.setLength(0)
-                    if (frame == "?") error("Adapter does not support ATMA monitor mode")
+                    if (frame == "?") throw CanMonitorUnsupportedException()
                     if (frame.isNotEmpty()) {
                         onFrame(frame)
                         frames++
@@ -152,7 +155,7 @@ class Elm327(private val device: BluetoothDevice) {
         fun flushLine() {
             val frame = line.toString().trim()
             line.setLength(0)
-            if (frame == "?") error("Adapter does not support ATMA monitor mode")
+            if (frame == "?") throw CanMonitorUnsupportedException()
             if (frame.isNotEmpty()) {
                 onFrame(frame)
                 frames++
