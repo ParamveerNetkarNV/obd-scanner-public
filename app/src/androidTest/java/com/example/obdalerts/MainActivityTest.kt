@@ -72,9 +72,9 @@ class MainActivityTest {
     fun dashboardOpensSeparateVehicle360View() {
         ActivityScenario.launch(MainActivity::class.java).use {
             onView(withText("360° Vehicle View")).perform(scrollTo(), click())
-            onView(withText("360° VEHICLE VIEW")).check(matches(isDisplayed()))
-            onView(withText("BODY STATUS")).check(matches(isDisplayed()))
-            onView(withText("CVT SELECTOR · SCHEMATIC")).check(matches(isDisplayed()))
+            onView(withText("360° VEHICLE VIEW")).perform(scrollTo()).check(matches(isDisplayed()))
+            onView(withText("BODY STATUS")).perform(scrollTo()).check(matches(isDisplayed()))
+            onView(withText("CVT SELECTOR · SCHEMATIC")).perform(scrollTo()).check(matches(isDisplayed()))
         }
     }
 
