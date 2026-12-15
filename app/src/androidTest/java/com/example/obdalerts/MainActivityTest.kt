@@ -49,6 +49,8 @@ class MainActivityTest {
             onView(withText("Scan modules")).perform(scrollTo()).check(matches(isDisplayed()))
             onView(withText("Share today's logs")).perform(scrollTo()).check(matches(isDisplayed()))
             onView(withText("Capture CAN")).perform(scrollTo()).check(matches(isDisplayed()))
+            onView(withText("Discover signals")).perform(scrollTo()).check(matches(isDisplayed()))
+            onView(withText("360° Vehicle View")).perform(scrollTo()).check(matches(isDisplayed()))
             onView(withText("Warning history")).perform(scrollTo()).check(matches(isDisplayed()))
             onView(withText("VEHICLE SPEED")).perform(scrollTo()).check(matches(isDisplayed()))
             onView(withText("CONTROL MODULE VOLTAGE")).perform(scrollTo()).check(matches(isDisplayed()))
@@ -63,6 +65,16 @@ class MainActivityTest {
             onView(withContentDescription("Pedal position trend unavailable: no readings yet"))
                 .perform(scrollTo())
                 .check(matches(isDisplayed()))
+        }
+    }
+
+    @Test
+    fun dashboardOpensSeparateVehicle360View() {
+        ActivityScenario.launch(MainActivity::class.java).use {
+            onView(withText("360° Vehicle View")).perform(scrollTo(), click())
+            onView(withText("360° VEHICLE VIEW")).check(matches(isDisplayed()))
+            onView(withText("BODY STATUS")).check(matches(isDisplayed()))
+            onView(withText("CVT SELECTOR · SCHEMATIC")).check(matches(isDisplayed()))
         }
     }
 

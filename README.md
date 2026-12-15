@@ -69,11 +69,9 @@ plate position.
 Unmapped standard PIDs remain visible as raw bytes. Steering angle, door
 open/closed states, and reverse/parking-sensor distances are not standard
 engine OBD-II signals; they require a Honda-capable adapter/protocol and data
-that this app can read. The app does not infer or simulate these states. This
-is especially relevant for a Honda City ZX 5th Gen: a generic ELM327-compatible
-adapter may expose engine data without exposing the vehicle's body, steering,
-or parking-assist modules. Adapter branding alone does not establish support
-for those signals.
+that this app can read. A generic ELM327-compatible adapter may expose engine
+data without exposing the vehicle's body, steering, or parking-assist modules.
+Adapter branding alone does not establish support for those signals.
 
 Tap a sensor row, metric card, gauge, or graph to see a plain-language
 explanation, then open more details for recent samples and optional raw ECU
@@ -87,6 +85,48 @@ The optional passive CAN capture listens for up to 60 seconds on the 29-bit
 500 kbit/s protocol and shares timestamped raw frames; it sends no diagnostic
 data requests. Body-network traffic may not be routed to the OBD connector, and
 the capture alone does not identify Honda-specific signals.
+
+## Guided signal discovery
+
+**Discover signals** guides a read-only comparison for an individual door,
+window, hood, trunk, or gear-selector state. Choose one component, follow each
+on-screen state prompt, and change only that component. Doors, windows, hood,
+and trunk use a repeated closed/open sequence; the gear selector uses repeated
+Park/Reverse/Neutral/Drive states. Each state triggers a read of advertised
+Mode 01 PIDs followed by six seconds of CAN capture, so the complete step can
+take longer. Raw PID response bytes are kept with that state for comparison.
+Gear testing is optional and must only be done while the vehicle is fully
+stationary, with the parking brake engaged and service brake held; follow the
+owner's manual and cancel if any shift is not safe.
+
+The analyzer looks for standard PID bytes and CAN payload bits that remain
+stable during a state and repeat the same values when that state is tested
+again. It reports candidate PID/CAN identifiers, byte offsets, bit masks, and
+observed state values for the user to review. A candidate is only a
+correlation: it is **not** a verified Honda PID, DID, or signal definition,
+and the app does not silently assign a component state. The user must
+explicitly save one or more reviewed candidates. CAN
+candidates require at least two samples per phase and a bit to remain stable
+in at least 90% of its samples; Mode 01 candidates must repeat consistently
+for each prompted state. Byte offsets are zero-based, and bit 0 is the
+least-significant bit. Confirmed correlations are stored locally in
+`logs/can-signal-mappings.csv`; timestamped raw discovery reports are saved
+separately.
+
+Open **360° Vehicle View** from the dashboard for an original top-down sedan
+schematic and a generic P/R/N/D selector illustration. Mode 01 mappings are
+compared with the current live PID response; the screen shows Unknown when no
+mapping matches. Saved CAN mappings are listed but are not yet decoded from a
+continuous live CAN stream. These drawings are schematics, not Honda-supplied
+images, an exact City body rendering, or a CVT internals diagram.
+
+CAN discovery requires an adapter that supports passive monitoring and a
+vehicle that routes relevant traffic to the OBD connector; standard PID
+discovery can still work without CAN monitor support. No candidate does not
+prove that the vehicle lacks the signal. Honda service-tool live data remains
+the preferred way to verify a component mapping. Raw reports may contain
+vehicle-identifying information and are shared only when the user chooses to
+share them.
 The exported scan report explains each responding address, decodes readable
 module part numbers and VINs, and describes stored-fault status flags in plain
 language. Original ECU replies are retained next to their explanations so
@@ -99,9 +139,10 @@ Sensor snapshots are saved every few seconds to a daily CSV. Warning events
 such as low control-module voltage are recorded immediately when they first
 appear, even between snapshots. Module scans are saved as separate reports.
 **Share today's logs** shares the available sensor CSV, warning log, and module
-scan reports and passive CAN captures from today together. Open **Warning
-history** to review the last 30 days or share today's warning log. Logs stay in
-the app's private storage and are pruned after 30 days.
+scan reports, passive CAN captures, guided discovery reports, and saved signal
+mappings. Open **Warning history** to review the last 30 days or share today's
+warning log. Dated logs stay in the app's private storage and are pruned after
+30 days; saved signal mappings are retained until removed from app data.
 
 ## Test on a physical Android phone
 

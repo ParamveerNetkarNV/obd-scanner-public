@@ -33,6 +33,10 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".Vehicle360Activity"
+            android:exported="false" />
+
         <service
             android:name=".ObdService"
             android:exported="false"

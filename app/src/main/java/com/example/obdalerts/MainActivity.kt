@@ -37,6 +37,24 @@ import kotlin.math.sin
 
 class MainActivity : Activity() {
 
+    private data class DiscoveryTarget(
+        val component: String,
+        val sequence: List<String>,
+        val safetyInstructions: String,
+    )
+
+    private data class DiscoverySession(
+        val address: String,
+        val target: DiscoveryTarget,
+        val phases: MutableList<CanSignalPhase> = mutableListOf(),
+        var canMonitoringAvailable: Boolean = true,
+    )
+
+    private data class CanCaptureResult(
+        val frameCount: Int,
+        val monitorUnavailable: Boolean = false,
+    )
+
     private lateinit var connectionText: TextView
     private lateinit var connectionDot: TextView
     private lateinit var readingsCount: TextView
@@ -62,6 +80,8 @@ class MainActivity : Activity() {
     private var renderedRows: List<Row>? = null
     private var renderedRowsVersion = -1L
     private var renderedMode: Monitor.Mode? = null
+    private var discoverySession: DiscoverySession? = null
+    private var captureProgressLabel = "Capturing CAN traffic"
     private val listener: () -> Unit = { ui.post { render() } }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -532,12 +552,24 @@ class MainActivity : Activity() {
         thirdRow.addView(actionButton("Warning history") { showWarningHistory() }, weightedParams().apply {
             leftMargin = dp(8)
         })
+        val fourthRow = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.HORIZONTAL }
+        fourthRow.addView(actionButton("Discover signals") { chooseDiscoveryTarget() }, weightedParams())
+        fourthRow.addView(
+            actionButton("360° Vehicle View") {
+                startActivity(Intent(this@MainActivity, Vehicle360Activity::class.java))
+            },
+            weightedParams().apply { leftMargin = dp(8) },
+        )
         addView(firstRow)
         addView(secondRow, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT,
         ).apply { topMargin = dp(8) })
         addView(thirdRow, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+        ).apply { topMargin = dp(8) })
+        addView(fourthRow, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT,
         ).apply { topMargin = dp(8) })
@@ -1187,18 +1219,9 @@ class MainActivity : Activity() {
     private fun startCanCapture(address: String) {
         ObdState.scanning = true
         connectionText.text = "Preparing CAN capture..."
-        showCanCaptureProgress()
+        showCanCaptureProgress(CAN_CAPTURE_DURATION_MS)
         Thread {
-            var elm: Elm327? = null
             try {
-                ui.post { scanProgressDialog?.setMessage("Connecting to OBD adapter...") }
-                Thread.sleep(4000)
-                val adapter = getSystemService(BluetoothManager::class.java).adapter
-                    ?: error("Bluetooth adapter is unavailable")
-                val e = Elm327(adapter.getRemoteDevice(address))
-                e.connect()
-                elm = e
-
                 val dir = java.io.File(filesDir, "logs").apply { mkdirs() }
                 val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US)
                     .format(java.util.Date())
@@ -1213,7 +1236,8 @@ class MainActivity : Activity() {
                     writer.appendLine("Mode: ELM327 ATMA monitor; no diagnostic data requests sent")
                     writer.appendLine("Raw frames may contain vehicle-identifying information")
                     writer.appendLine()
-                    val count = e.monitorCan(
+                    val result = captureCanFrames(
+                        address,
                         CAN_CAPTURE_DURATION_MS,
                         onFrame = { frame ->
                             writer.append(time.format(java.util.Date()))
@@ -1225,8 +1249,8 @@ class MainActivity : Activity() {
                         },
                     )
                     writer.appendLine()
-                    writer.appendLine("CAN frames captured: $count")
-                    count
+                    writer.appendLine("CAN frames captured: ${result.frameCount}")
+                    result.frameCount
                 }
 
                 ui.post {
@@ -1244,20 +1268,71 @@ class MainActivity : Activity() {
                     connectionText.text = "CAN capture error: ${ex.message ?: "unknown error"}"
                 }
             } finally {
-                elm?.close()
                 ObdState.scanning = false
                 ui.post { dismissScanProgress() }
             }
         }.start()
     }
 
-    private fun showCanCaptureProgress() {
+    @SuppressLint("MissingPermission")
+    private fun captureCanFrames(
+        address: String,
+        durationMillis: Long,
+        onFrame: (String) -> Unit,
+        onProgress: (Int) -> Unit,
+        readStandardPids: Boolean = false,
+        onPidSnapshot: (Map<Int, List<Int>>) -> Unit = {},
+        onStatus: (String) -> Unit = {},
+        monitorCan: Boolean = true,
+        allowUnsupportedMonitor: Boolean = false,
+    ): CanCaptureResult {
+        onStatus("Waiting for the live monitor to release the adapter...")
+        Thread.sleep(4000)
+        val adapter = getSystemService(BluetoothManager::class.java).adapter
+            ?: error("Bluetooth adapter is unavailable")
+        val elm = Elm327(adapter.getRemoteDevice(address))
+        try {
+            onStatus("Connecting to OBD adapter...")
+            elm.connect()
+            if (readStandardPids) {
+                onStatus("Reading advertised standard PIDs (read-only)...")
+                val pids = elm.readSupportedPids()
+                val snapshot = linkedMapOf<Int, List<Int>>()
+                pids.forEach { pid ->
+                    val exchange = elm.readPidExchange(pid) ?: return@forEach
+                    snapshot[pid] = exchange.dataBytes
+                }
+                onPidSnapshot(snapshot)
+            }
+            if (!monitorCan) {
+                onStatus("Adapter cannot passively monitor CAN; using standard PID readings only...")
+                return CanCaptureResult(0, monitorUnavailable = true)
+            }
+            if (readStandardPids) onStatus("Listening to CAN traffic...")
+            return try {
+                CanCaptureResult(elm.monitorCan(durationMillis, onFrame, onProgress))
+            } catch (ex: CanMonitorUnsupportedException) {
+                if (!allowUnsupportedMonitor) throw ex
+                onStatus("Adapter cannot passively monitor CAN; using standard PID readings only...")
+                CanCaptureResult(0, monitorUnavailable = true)
+            }
+        } finally {
+            elm.close()
+        }
+    }
+
+    private fun showCanCaptureProgress(
+        durationMillis: Long,
+        title: String = "Capturing CAN traffic",
+        progressLabel: String = title,
+    ) {
+        captureProgressLabel = progressLabel
         scanProgressDialog?.dismiss()
         scanProgressDialog = ProgressDialog(this).apply {
-            setTitle("Capturing CAN traffic")
+            setTitle(title)
             setMessage("Connecting to OBD adapter...")
             setProgressStyle(ProgressDialog.STYLE_HORIZONTAL)
-            max = (CAN_CAPTURE_DURATION_MS / 1_000L).toInt()
+            max = (durationMillis / 1_000L).toInt()
             progress = 0
             setProgressNumberFormat("%1d / %2d seconds")
             setCancelable(false)
@@ -1268,9 +1343,310 @@ class MainActivity : Activity() {
     private fun updateCanCaptureProgress(elapsedSeconds: Int) {
         scanProgressDialog?.apply {
             progress = elapsedSeconds.coerceIn(0, max)
-            setMessage("Listening only; change one door or window at a time")
+            setMessage("CAN monitor active; no requests are sent during this phase")
         }
-        connectionText.text = "Capturing CAN traffic: $elapsedSeconds seconds"
+        connectionText.text = "$captureProgressLabel: $elapsedSeconds seconds"
+    }
+
+    private fun chooseDiscoveryTarget() {
+        val address = Prefs.adapter(this)
+        if (address == null || !hasPermissions()) {
+            connectionText.text = "Choose your adapter before discovering signals"
+            return
+        }
+
+        val targets = discoveryTargets()
+        AlertDialog.Builder(this)
+            .setTitle("Choose a component to test")
+            .setItems(targets.map { it.component }.toTypedArray()) { _, index ->
+                confirmDiscoverySafety(address, targets[index])
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun discoveryTargets(): List<DiscoveryTarget> {
+        val repeatedDoorCycle = listOf("Closed", "Open", "Closed", "Open", "Closed")
+        val targets = mutableListOf(
+            DiscoveryTarget(
+                "Front right door",
+                repeatedDoorCycle,
+                "Keep the vehicle parked and stationary, with ignition on and engine off. " +
+                    "Open and close only this door.",
+            ),
+            DiscoveryTarget(
+                "Front left door",
+                repeatedDoorCycle,
+                "Keep the vehicle parked and stationary, with ignition on and engine off. " +
+                    "Open and close only this door.",
+            ),
+            DiscoveryTarget(
+                "Rear right door",
+                repeatedDoorCycle,
+                "Keep the vehicle parked and stationary, with ignition on and engine off. " +
+                    "Open and close only this door.",
+            ),
+            DiscoveryTarget(
+                "Rear left door",
+                repeatedDoorCycle,
+                "Keep the vehicle parked and stationary, with ignition on and engine off. " +
+                    "Open and close only this door.",
+            ),
+            DiscoveryTarget(
+                "Trunk",
+                repeatedDoorCycle,
+                "Keep the vehicle parked and stationary, with ignition on and engine off. " +
+                    "Open and close only the trunk.",
+            ),
+            DiscoveryTarget(
+                "Hood",
+                repeatedDoorCycle,
+                "Keep the vehicle parked and stationary, with ignition on and engine off, and " +
+                    "allow hot components to cool. Do not reach near moving or hot parts.",
+            ),
+        )
+        listOf(
+            "Front right window",
+            "Front left window",
+            "Rear right window",
+            "Rear left window",
+            "Sunroof (if equipped)",
+        ).forEach { component ->
+            targets += DiscoveryTarget(
+                component,
+                repeatedDoorCycle,
+                "Keep the vehicle parked and stationary, with ignition on and engine off. Move " +
+                    "only this window between closed and a repeatable partly-open position; keep " +
+                    "hands clear of moving glass.",
+            )
+        }
+        targets += DiscoveryTarget(
+            "Gear selector",
+            listOf(
+                "Park", "Reverse", "Neutral", "Drive",
+                "Park", "Reverse", "Neutral", "Drive",
+            ),
+            "Only proceed if the vehicle can remain fully stationary: engage the parking brake, " +
+                "hold the service brake, and follow the owner's manual. Do not shift while moving. " +
+                "Cancel if any position cannot be selected safely.",
+        )
+        return targets
+    }
+
+    private fun confirmDiscoverySafety(address: String, target: DiscoveryTarget) {
+        val gearWarning = if (target.component == "Gear selector") {
+            "\n\nGear test: the app does not control the selector. Keep the vehicle stationary, " +
+                "parking brake engaged, and service brake held throughout."
+        } else {
+            ""
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Guided signal discovery")
+            .setMessage(
+                "For each phase, the app reads the standard Mode 01 PIDs advertised by the " +
+                    "vehicle, then listens to raw CAN traffic. Keep the requested state unchanged " +
+                    "until the next prompt. " +
+                    "Follow each prompt and change only ${target.component}. It compares repeated " +
+                    "states and shows candidate PID bytes or CAN signals for review; it cannot " +
+                    "guarantee they are verified Honda definitions.\n\n" +
+                    target.safetyInstructions + gearWarning +
+                    "\n\nPID requests are read-only; CAN monitoring is listen-only. Raw frames " +
+                    "are saved locally and may contain vehicle-identifying information.",
+            )
+            .setPositiveButton("Begin") { _, _ ->
+                discoverySession = DiscoverySession(address, target)
+                promptDiscoveryPhase()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun promptDiscoveryPhase() {
+        val session = discoverySession ?: return
+        if (session.phases.size >= session.target.sequence.size) {
+            finishSignalDiscovery(session)
+            return
+        }
+
+        val phaseIndex = session.phases.size
+        val state = session.target.sequence[phaseIndex]
+        AlertDialog.Builder(this)
+            .setTitle("Step ${phaseIndex + 1} of ${session.target.sequence.size}")
+            .setMessage(
+                "Set ${session.target.component} to $state. Keep other controls unchanged, " +
+                    "wait for it to settle, then start the capture. Keep it in this state until " +
+                    "the next prompt; advertised PID reads may take longer than the " +
+                    "${CAN_DISCOVERY_PHASE_MS / 1_000L}-second CAN capture.",
+            )
+            .setPositiveButton("Record $state") { _, _ ->
+                captureDiscoveryPhase(session, state)
+            }
+            .setNegativeButton(if (phaseIndex == 0) "Cancel" else "Stop") { _, _ ->
+                discoverySession = null
+                connectionText.text = "Signal discovery cancelled"
+            }
+            .show()
+    }
+
+    private fun captureDiscoveryPhase(session: DiscoverySession, state: String) {
+        ObdState.scanning = true
+        connectionText.text = "Preparing $state capture..."
+        showCanCaptureProgress(
+            CAN_DISCOVERY_PHASE_MS,
+            title = "Guided signal discovery",
+            progressLabel = "Discovering vehicle signals",
+        )
+        Thread {
+            val frames = mutableListOf<String>()
+            var standardPids: Map<Int, List<Int>> = emptyMap()
+            try {
+                val count = captureCanFrames(
+                    session.address,
+                    CAN_DISCOVERY_PHASE_MS,
+                    onFrame = { frame -> frames.add(frame) },
+                    onProgress = { elapsed ->
+                        ui.post { updateCanCaptureProgress(elapsed) }
+                    },
+                    readStandardPids = true,
+                    onPidSnapshot = { standardPids = it },
+                    onStatus = { status ->
+                        ui.post { scanProgressDialog?.setMessage(status) }
+                    },
+                    monitorCan = session.canMonitoringAvailable,
+                    allowUnsupportedMonitor = true,
+                )
+                ui.post {
+                    if (discoverySession !== session) return@post
+                    if (count.frameCount == 0 && standardPids.isEmpty()) {
+                        discoverySession = null
+                        connectionText.text = "No vehicle data received; discovery stopped"
+                        AlertDialog.Builder(this)
+                            .setTitle("No vehicle data captured")
+                            .setMessage(
+                                "No standard PIDs responded and no CAN frames were captured. " +
+                                    "Check the adapter connection and whether the vehicle exposes " +
+                                    "data through the OBD connector.",
+                            )
+                            .setPositiveButton("Close", null)
+                            .show()
+                    } else {
+                        if (count.monitorUnavailable) session.canMonitoringAvailable = false
+                        session.phases += CanSignalPhase(
+                            state = state,
+                            frames = frames,
+                            standardPids = standardPids,
+                            canMonitoringAvailable = !count.monitorUnavailable,
+                        )
+                        connectionText.text =
+                            "Recorded $state: ${count.frameCount} CAN frames, " +
+                                "${standardPids.size} PIDs " +
+                                "(${session.phases.size}/" +
+                                "${session.target.sequence.size})"
+                        promptDiscoveryPhase()
+                    }
+                }
+            } catch (ex: Exception) {
+                ui.post {
+                    if (discoverySession === session) discoverySession = null
+                    connectionText.text =
+                        "Signal discovery error: ${ex.message ?: "unknown error"}"
+                    AlertDialog.Builder(this)
+                        .setTitle("Signal discovery failed")
+                        .setMessage(ex.message ?: "Unknown capture error")
+                        .setPositiveButton("Close", null)
+                        .show()
+                }
+            } finally {
+                ObdState.scanning = false
+                ui.post { dismissScanProgress() }
+            }
+        }.start()
+    }
+
+    private fun finishSignalDiscovery(session: DiscoverySession) {
+        discoverySession = null
+        val candidates = (
+            CanSignalDiscovery.analyzeStandardPids(session.phases) +
+                CanSignalDiscovery.analyze(session.phases)
+            ).sortedWith(
+                compareBy<CanSignalCandidate> { it.source }
+                    .thenBy { it.identifier }
+                    .thenBy { it.payloadByte },
+            )
+        val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US)
+            .format(java.util.Date())
+        val directory = java.io.File(filesDir, "logs").apply { mkdirs() }
+        val reportFile = java.io.File(directory, "discovery-$stamp.txt")
+        try {
+            reportFile.writeText(
+                CanSignalDiscovery.formatReport(
+                    session.target.component,
+                    session.phases,
+                    candidates,
+                ),
+            )
+        } catch (ex: Exception) {
+            connectionText.text =
+                "Could not save discovery report: ${ex.message ?: "unknown error"}"
+            return
+        }
+
+        connectionText.text = "Discovery complete: ${candidates.size} candidate byte(s)"
+        if (candidates.isEmpty()) {
+            AlertDialog.Builder(this)
+                .setTitle("No repeatable signal found")
+                .setMessage(
+                    "The captured states did not produce stable, repeatable standard PID or " +
+                        "CAN-byte changes. This can happen when body traffic is not exposed at " +
+                        "the OBD connector.",
+                )
+                .setNeutralButton("Share report") { _, _ ->
+                    shareFile(reportFile, "text/plain")
+                }
+                .setPositiveButton("Close", null)
+                .show()
+            return
+        }
+
+        val selected = BooleanArray(candidates.size)
+        AlertDialog.Builder(this)
+            .setTitle("Review candidate signal")
+            .setMessage(
+                "These are repeated correlations, not verified Honda definitions. Select every " +
+                    "candidate whose values match the prompted states. Leave unrelated changes " +
+                    "unchecked.",
+            )
+            .setMultiChoiceItems(
+                candidates.map { it.summary() }.toTypedArray(),
+                selected,
+            ) { _, index, checked -> selected[index] = checked }
+            .setPositiveButton("Save selected") { _, _ ->
+                val selectedCandidates = candidates.filterIndexed { index, _ -> selected[index] }
+                if (selectedCandidates.isEmpty()) {
+                    connectionText.text = "No signal mapping saved"
+                } else {
+                    try {
+                        val mappingFile =
+                            java.io.File(directory, SensorLogger.CAN_SIGNAL_MAPPINGS_FILE)
+                        CanSignalDiscovery.appendMappings(
+                            mappingFile,
+                            session.target.component,
+                            selectedCandidates,
+                        )
+                        connectionText.text =
+                            "Saved ${selectedCandidates.size} signal mapping(s) for " +
+                                session.target.component
+                    } catch (ex: Exception) {
+                        connectionText.text =
+                            "Could not save mapping: ${ex.message ?: "unknown error"}"
+                    }
+                }
+            }
+            .setNeutralButton("Share report") { _, _ ->
+                shareFile(reportFile, "text/plain")
+            }
+            .setNegativeButton("Not mapped", null)
+            .show()
     }
 
     private fun neededPermissions(): Array<String> {
@@ -1498,5 +1874,6 @@ class MainActivity : Activity() {
         private val GREEN = Color.rgb(57, 204, 139)
         private val AMBER = Color.rgb(255, 177, 66)
         private const val CAN_CAPTURE_DURATION_MS = 60_000L
+        private const val CAN_DISCOVERY_PHASE_MS = 6_000L
     }
 }
